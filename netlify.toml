@@ -1,0 +1,7 @@
+[build]
+  command = "echo 'Zero-build edge function'"
+  publish = "."
+
+[[edge_functions]]
+  path = "/*"
+  function = "edge-pulse"

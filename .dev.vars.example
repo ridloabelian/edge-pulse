@@ -1,0 +1,6 @@
+ADMIN_PASSWORD=change-me-strong-password
+JWT_SECRET=replace-with-at-least-32-random-characters-for-jwt
+CRON_SECRET=replace-with-cron-secret
+SITE_TITLE=Edge Pulse
+PUBLIC_DASHBOARD=true
+OFFLINE_THRESHOLD_SECONDS=180

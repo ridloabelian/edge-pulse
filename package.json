@@ -1,0 +1,22 @@
+{
+  "name": "edge-pulse",
+  "version": "0.1.0",
+  "description": "100% free-tier multi-edge server monitor for Cloudflare Workers/D1, Vercel Edge, Netlify Edge, Deno Deploy, and Node.js with Turso/libSQL HTTP, zero-build UI, scoped per-node tokens, and inline 365-day rollups.",
+  "type": "module",
+  "license": "MIT",
+  "author": "Ridlo Abelian",
+  "engines": {
+    "node": ">=22.6.0"
+  },
+  "scripts": {
+    "dev": "node --no-warnings --experimental-strip-types scripts/dev-server.ts",
+    "demo": "node --no-warnings --experimental-strip-types scripts/dev-server.ts --demo",
+    "typecheck": "tsc --noEmit",
+    "test": "node --no-warnings --experimental-strip-types --test tests/*.test.ts",
+    "proof": "npm run typecheck && npm test"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "typescript": "^5.8.3"
+  }
+}

@@ -1,0 +1,441 @@
+import { renderNodeProbeScript } from './agents/node-probe.ts';
+import { renderPosixAgentScript, renderPosixInstallScript } from './agents/posix-sh.ts';
+import { renderPowerShellInstallScript } from './agents/powershell.ts';
+import {
+  BadJsonError,
+  buildSessionCookie,
+  getOrCreateJwtSecret,
+  MAX_INGEST_BYTES,
+  PayloadTooLargeError,
+  readBoundedJson,
+  verifyAdminPassword,
+  verifyAdminRequest,
+  verifyCronAuth,
+  verifyNodeAuth,
+} from './security/auth.ts';
+import { isValidNodeId, signJwt } from './security/crypto.ts';
+import { evaluateOfflineNodes, notifyNodeRecovered, sendTestAlert } from './services/alerts.ts';
+import { processIngest } from './services/ingest.ts';
+import {
+  createNode,
+  deleteNode,
+  getDashboardSnapshot,
+  getNodeHistory,
+  getSiteSettings,
+  isValidHistoryRange,
+  rotateNodeToken,
+  saveSiteSettings,
+  toNodeView,
+  updateNode,
+} from './services/nodes.ts';
+import { D1StorageAdapter } from './storage/d1.ts';
+import { LibSqlHttpStorageAdapter } from './storage/libsql-http.ts';
+import type { StorageAdapter } from './storage/types.ts';
+import type { EdgePulseEnv, ExecutionContextLike, IngestPayload, NodeRecord } from './types.ts';
+import { renderDashboardHtml } from './ui/dashboard.ts';
+
+export function resolveStorageFromEnv(env: EdgePulseEnv): StorageAdapter {
+  if (env.DB) {
+    return new D1StorageAdapter(env.DB);
+  }
+  if (env.TURSO_DATABASE_URL) {
+    return new LibSqlHttpStorageAdapter({
+      url: env.TURSO_DATABASE_URL,
+      authToken: env.TURSO_AUTH_TOKEN,
+    });
+  }
+  throw new Error('No database configured: bind D1 (DB) or set TURSO_DATABASE_URL');
+}
+
+function json(data: unknown, status = 200, extraHeaders: Record<string, string> = {}): Response {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: {
+      'Content-Type': 'application/json; charset=utf-8',
+      'X-Content-Type-Options': 'nosniff',
+      ...extraHeaders,
+    },
+  });
+}
+
+function text(body: string, status = 200, contentType = 'text/plain; charset=utf-8'): Response {
+  return new Response(body, {
+    status,
+    headers: {
+      'Content-Type': contentType,
+      'X-Content-Type-Options': 'nosniff',
+      'Cache-Control': 'no-store',
+    },
+  });
+}
+
+function scheduleBackground(
+  ctx: ExecutionContextLike | undefined,
+  promise: Promise<unknown>
+): void {
+  const safe = promise.catch(() => {});
+  if (ctx && typeof ctx.waitUntil === 'function') {
+    ctx.waitUntil(safe);
+  }
+}
+
+export interface CreateAppOptions {
+  storage: StorageAdapter;
+  env: EdgePulseEnv;
+  runtime?: string;
+  fetchFn?: typeof fetch;
+}
+
+export function createApp(options: CreateAppOptions) {
+  const { storage, env, runtime = 'edge', fetchFn = fetch } = options;
+  let initPromise: Promise<void> | null = null;
+
+  async function ensureInit(): Promise<void> {
+    if (!initPromise) {
+      initPromise = storage.init().catch((err) => {
+        initPromise = null;
+        throw err;
+      });
+    }
+    await initPromise;
+  }
+
+  return async function handleRequest(
+    request: Request,
+    ctx?: ExecutionContextLike
+  ): Promise<Response> {
+    const url = new URL(request.url);
+    const path = url.pathname;
+    const method = request.method.toUpperCase();
+
+    if (path === '/api/v1/health' && method === 'GET') {
+      return json({
+        ok: true,
+        version: '0.1.0',
+        runtime,
+        storage: storage.kind,
+      });
+    }
+
+    await ensureInit();
+
+    if (path === '/' && method === 'GET') {
+      const settings = await getSiteSettings(storage, env);
+      return new Response(renderDashboardHtml(settings.site_title), {
+        status: 200,
+        headers: {
+          'Content-Type': 'text/html; charset=utf-8',
+          'X-Content-Type-Options': 'nosniff',
+          'X-Frame-Options': 'DENY',
+          'Content-Security-Policy':
+            "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'",
+        },
+      });
+    }
+
+    if (path === '/agent/edge-pulse-agent.sh' && method === 'GET') {
+      return text(renderPosixAgentScript(), 200, 'text/x-shellscript; charset=utf-8');
+    }
+    if (
+      (path === '/agent/install.sh' || path === '/agent/install.ps1' || path === '/agent/probe.mjs') &&
+      method === 'GET'
+    ) {
+      if (!/^https?:\/\/(?:\[[0-9a-fA-F:]+\]|[a-zA-Z0-9.-]+)(?::\d{1,5})?$/.test(url.origin)) {
+        return json({ error: 'Invalid request origin' }, 400);
+      }
+      if (path === '/agent/install.sh') {
+        return text(renderPosixInstallScript(url.origin), 200, 'text/x-shellscript; charset=utf-8');
+      }
+      if (path === '/agent/install.ps1') {
+        return text(renderPowerShellInstallScript(url.origin), 200, 'text/plain; charset=utf-8');
+      }
+      return text(renderNodeProbeScript(url.origin), 200, 'text/javascript; charset=utf-8');
+    }
+
+    if (path === '/api/v1/snapshot' && method === 'GET') {
+      const isAdmin = await verifyAdminRequest(request, storage, env);
+      const snapshot = await getDashboardSnapshot(storage, env, { isAdmin });
+      if (snapshot.unauthorized) {
+        return json({ error: 'Unauthorized' }, 401, { 'Cache-Control': 'private, no-store' });
+      }
+      const clientEtag = request.headers.get('If-None-Match');
+      const cacheControl = isAdmin
+        ? 'private, no-store'
+        : 'public, s-maxage=3, stale-while-revalidate=7';
+      if (clientEtag && clientEtag === snapshot.etag) {
+        return new Response(null, {
+          status: 304,
+          headers: {
+            ETag: snapshot.etag,
+            'Cache-Control': cacheControl,
+          },
+        });
+      }
+      return json(snapshot.data, 200, {
+        ETag: snapshot.etag,
+        'Cache-Control': cacheControl,
+      });
+    }
+
+    const historyMatch = /^\/api\/v1\/nodes\/([^/]+)\/history$/.exec(path);
+    if (historyMatch && method === 'GET') {
+      const nodeId = decodeURIComponent(historyMatch[1] ?? '');
+      if (!isValidNodeId(nodeId)) {
+        return json({ error: 'Invalid node ID' }, 400);
+      }
+      const rangeParam = url.searchParams.get('range') ?? '24h';
+      if (!isValidHistoryRange(rangeParam)) {
+        return json({ error: 'Invalid range' }, 400);
+      }
+      const isAdmin = await verifyAdminRequest(request, storage, env);
+      const result = await getNodeHistory(storage, env, nodeId, rangeParam, { isAdmin });
+      if (result.status === 401) {
+        return json({ error: 'Unauthorized' }, 401, { 'Cache-Control': 'private, no-store' });
+      }
+      if (result.status === 404) {
+        return json({ error: 'Node not found' }, 404);
+      }
+      const cacheControl = isAdmin
+        ? 'private, no-store'
+        : 'public, s-maxage=15, stale-while-revalidate=30';
+      return json(
+        { node_id: nodeId, range: rangeParam, resolution: result.resolution, points: result.points },
+        200,
+        { 'Cache-Control': cacheControl }
+      );
+    }
+
+    if (path === '/api/v1/ingest' && method === 'POST') {
+      const node = await verifyNodeAuth(request, storage);
+      if (!node) {
+        return json({ error: 'Unauthorized node token' }, 401, { 'Cache-Control': 'no-store' });
+      }
+
+      let payload: IngestPayload;
+      try {
+        payload = await readBoundedJson<IngestPayload>(request, MAX_INGEST_BYTES);
+      } catch (err) {
+        if (err instanceof PayloadTooLargeError) {
+          return json({ error: err.message }, 413);
+        }
+        if (err instanceof BadJsonError) {
+          return json({ error: err.message }, 400);
+        }
+        throw err;
+      }
+
+      if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+        return json({ error: 'Ingest payload must be a JSON object' }, 400);
+      }
+
+      const result = await processIngest(storage, node, payload, request);
+      if (result.recovered_from_offline) {
+        scheduleBackground(
+          ctx,
+          notifyNodeRecovered(storage, env, node, result.server_ts, fetchFn)
+        );
+      }
+      scheduleBackground(
+        ctx,
+        evaluateOfflineNodes(storage, env, { force: false, now: result.server_ts, fetchFn })
+      );
+
+      return json({
+        ok: true,
+        server_ts: result.server_ts,
+        report_interval_s: result.report_interval_s,
+        ping_targets: result.ping_targets,
+      });
+    }
+
+    if (path === '/api/v1/cron/tick' && (method === 'GET' || method === 'POST')) {
+      const authorized = await verifyCronAuth(request, env);
+      if (!authorized) {
+        return json({ error: 'Unauthorized' }, 401);
+      }
+      const summary = await evaluateOfflineNodes(storage, env, { force: true, fetchFn });
+      return json({ ok: true, ...summary });
+    }
+
+    if (path === '/api/v1/auth/login' && method === 'POST') {
+      let body: { password?: string };
+      try {
+        body = await readBoundedJson<{ password?: string }>(request, 16 * 1024);
+      } catch (err) {
+        if (err instanceof PayloadTooLargeError) return json({ error: err.message }, 413);
+        return json({ error: 'Invalid JSON' }, 400);
+      }
+
+      const valid = await verifyAdminPassword(String(body?.password ?? ''), env);
+      if (!valid) {
+        return json({ error: 'Invalid credentials' }, 401);
+      }
+
+      const secret = await getOrCreateJwtSecret(storage, env);
+      const token = await signJwt({ sub: 'admin' }, secret, 604800);
+      return json(
+        { ok: true },
+        200,
+        {
+          'Set-Cookie': buildSessionCookie(request, token, 604800),
+          'Cache-Control': 'private, no-store',
+        }
+      );
+    }
+
+    if (path === '/api/v1/auth/logout' && method === 'POST') {
+      return json(
+        { ok: true },
+        200,
+        {
+          'Set-Cookie': buildSessionCookie(request, '', 0),
+          'Cache-Control': 'private, no-store',
+        }
+      );
+    }
+
+    if (path === '/api/v1/auth/me' && method === 'GET') {
+      const authenticated = await verifyAdminRequest(request, storage, env);
+      return json({ authenticated }, 200, { 'Cache-Control': 'private, no-store' });
+    }
+
+    if (path.startsWith('/api/v1/admin/')) {
+      const isAdmin = await verifyAdminRequest(request, storage, env);
+      if (!isAdmin) {
+        return json({ error: 'Unauthorized' }, 401, { 'Cache-Control': 'private, no-store' });
+      }
+
+      if (path === '/api/v1/admin/nodes' && method === 'GET') {
+        const settings = await getSiteSettings(storage, env);
+        const rows = await storage.query<NodeRecord>(
+          `SELECT * FROM nodes ORDER BY sort_order ASC, created_at ASC`
+        );
+        const now = Date.now();
+        const thresholdMs = settings.offline_threshold_s * 1000;
+        return json(
+          { nodes: rows.map((row) => toNodeView(row, true, thresholdMs, now)) },
+          200,
+          { 'Cache-Control': 'private, no-store' }
+        );
+      }
+
+      if (path === '/api/v1/admin/nodes' && method === 'POST') {
+        let body: Record<string, unknown>;
+        try {
+          body = await readBoundedJson<Record<string, unknown>>(request, 32 * 1024);
+        } catch (err) {
+          if (err instanceof PayloadTooLargeError) return json({ error: err.message }, 413);
+          return json({ error: 'Invalid JSON' }, 400);
+        }
+
+        try {
+          const { node, token } = await createNode(storage, {
+            id: typeof body.id === 'string' ? body.id : undefined,
+            name: String(body.name ?? ''),
+            group_name: typeof body.group_name === 'string' ? body.group_name : undefined,
+            region: typeof body.region === 'string' ? body.region : undefined,
+            tags: typeof body.tags === 'string' ? body.tags : undefined,
+            is_public: typeof body.is_public === 'boolean' ? body.is_public : undefined,
+            report_interval_s:
+              body.report_interval_s !== undefined ? Number(body.report_interval_s) : undefined,
+            ping_targets: typeof body.ping_targets === 'string' ? body.ping_targets : undefined,
+          });
+          const settings = await getSiteSettings(storage, env);
+          return json(
+            {
+              node: toNodeView(node, true, settings.offline_threshold_s * 1000, Date.now()),
+              token,
+            },
+            201,
+            { 'Cache-Control': 'private, no-store' }
+          );
+        } catch (err) {
+          return json({ error: err instanceof Error ? err.message : 'Failed to create node' }, 400);
+        }
+      }
+
+      const rotateMatch = /^\/api\/v1\/admin\/nodes\/([^/]+)\/rotate-token$/.exec(path);
+      if (rotateMatch && method === 'POST') {
+        const nodeId = decodeURIComponent(rotateMatch[1] ?? '');
+        if (!isValidNodeId(nodeId)) return json({ error: 'Invalid node ID' }, 400);
+        const rotated = await rotateNodeToken(storage, nodeId);
+        if (!rotated) return json({ error: 'Node not found' }, 404);
+        return json(rotated, 200, { 'Cache-Control': 'private, no-store' });
+      }
+
+      const nodeMatch = /^\/api\/v1\/admin\/nodes\/([^/]+)$/.exec(path);
+      if (nodeMatch && method === 'PATCH') {
+        const nodeId = decodeURIComponent(nodeMatch[1] ?? '');
+        if (!isValidNodeId(nodeId)) return json({ error: 'Invalid node ID' }, 400);
+        let body: Record<string, unknown>;
+        try {
+          body = await readBoundedJson<Record<string, unknown>>(request, 32 * 1024);
+        } catch {
+          return json({ error: 'Invalid JSON' }, 400);
+        }
+        const updated = await updateNode(storage, nodeId, {
+          name: typeof body.name === 'string' ? body.name : undefined,
+          group_name: typeof body.group_name === 'string' ? body.group_name : undefined,
+          region: typeof body.region === 'string' ? body.region : undefined,
+          tags: typeof body.tags === 'string' ? body.tags : undefined,
+          is_public: typeof body.is_public === 'boolean' ? body.is_public : undefined,
+          report_interval_s:
+            body.report_interval_s !== undefined ? Number(body.report_interval_s) : undefined,
+          ping_targets: typeof body.ping_targets === 'string' ? body.ping_targets : undefined,
+          sort_order: body.sort_order !== undefined ? Number(body.sort_order) : undefined,
+        });
+        if (!updated) return json({ error: 'Node not found' }, 404);
+        const settings = await getSiteSettings(storage, env);
+        return json(
+          { node: toNodeView(updated, true, settings.offline_threshold_s * 1000, Date.now()) },
+          200,
+          { 'Cache-Control': 'private, no-store' }
+        );
+      }
+
+      if (nodeMatch && method === 'DELETE') {
+        const nodeId = decodeURIComponent(nodeMatch[1] ?? '');
+        if (!isValidNodeId(nodeId)) return json({ error: 'Invalid node ID' }, 400);
+        const deleted = await deleteNode(storage, nodeId);
+        if (!deleted) return json({ error: 'Node not found' }, 404);
+        return json({ ok: true, id: nodeId }, 200, { 'Cache-Control': 'private, no-store' });
+      }
+
+      if (path === '/api/v1/admin/settings' && method === 'GET') {
+        const settings = await getSiteSettings(storage, env);
+        return json(settings, 200, { 'Cache-Control': 'private, no-store' });
+      }
+
+      if (path === '/api/v1/admin/settings' && method === 'PUT') {
+        let body: Record<string, unknown>;
+        try {
+          body = await readBoundedJson<Record<string, unknown>>(request, 32 * 1024);
+        } catch {
+          return json({ error: 'Invalid JSON' }, 400);
+        }
+        await saveSiteSettings(storage, {
+          site_title: typeof body.site_title === 'string' ? body.site_title : undefined,
+          public_dashboard:
+            typeof body.public_dashboard === 'boolean' ? body.public_dashboard : undefined,
+          offline_threshold_s:
+            body.offline_threshold_s !== undefined ? Number(body.offline_threshold_s) : undefined,
+          telegram_bot_token:
+            typeof body.telegram_bot_token === 'string' ? body.telegram_bot_token : undefined,
+          telegram_chat_id:
+            typeof body.telegram_chat_id === 'string' ? body.telegram_chat_id : undefined,
+          alert_webhook_url:
+            typeof body.alert_webhook_url === 'string' ? body.alert_webhook_url : undefined,
+        });
+        const settings = await getSiteSettings(storage, env);
+        return json(settings, 200, { 'Cache-Control': 'private, no-store' });
+      }
+
+      if (path === '/api/v1/admin/alerts/test' && method === 'POST') {
+        const result = await sendTestAlert(storage, env, Date.now(), fetchFn);
+        return json(result, 200, { 'Cache-Control': 'private, no-store' });
+      }
+    }
+
+    return json({ error: 'Not found' }, 404);
+  };
+}
