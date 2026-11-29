@@ -13,6 +13,22 @@ export interface EdgePulseEnv {
   OFFLINE_THRESHOLD_SECONDS?: string;
   PUBLIC_DASHBOARD?: string;
   SITE_TITLE?: string;
+  CPU_ALERT_THRESHOLD?: string;
+  RAM_ALERT_THRESHOLD?: string;
+  DISK_ALERT_THRESHOLD?: string;
+  ALERT_SUSTAIN_SAMPLES?: string;
+}
+
+export type ResourceAlertMetric = 'cpu' | 'ram' | 'disk';
+
+export interface NodeAlertStateRecord {
+  node_id: string;
+  metric: ResourceAlertMetric;
+  state: 'ok' | 'firing';
+  consecutive_breaches: number;
+  last_value: number;
+  triggered_at: number;
+  updated_at: number;
 }
 
 export interface ExecutionContextLike {
@@ -113,6 +129,7 @@ export interface PublicNodeView {
   agent_version: string;
   last_seen_at: number;
   sort_order: number;
+  active_alerts: ResourceAlertMetric[];
   latest: LatestMetricsSnapshot;
 }
 
@@ -173,4 +190,82 @@ export interface SiteSettingsMap {
   telegram_bot_token: string;
   telegram_chat_id: string;
   alert_webhook_url: string;
+  cpu_alert_threshold: number;
+  ram_alert_threshold: number;
+  disk_alert_threshold: number;
+  alert_sustain_samples: number;
+}
+
+export type MonitorMethod = 'GET' | 'HEAD';
+export type MonitorStatus = 'pending' | 'up' | 'down';
+
+export interface MonitorSparkPoint {
+  t: number;
+  ok: 0 | 1;
+  ms: number | null;
+  code: number | null;
+}
+
+export interface MonitorLatestSnapshot {
+  checks: MonitorSparkPoint[];
+}
+
+export interface MonitorRecord {
+  id: string;
+  name: string;
+  url: string;
+  method: MonitorMethod;
+  expected_status: number;
+  keyword: string;
+  timeout_ms: number;
+  interval_s: number;
+  fail_threshold: number;
+  is_public: number;
+  enabled: number;
+  status: MonitorStatus;
+  alert_state: string;
+  consecutive_failures: number;
+  last_checked_at: number;
+  last_status_code: number | null;
+  last_latency_ms: number | null;
+  last_error: string;
+  latest_json: string;
+  sort_order: number;
+  created_at: number;
+}
+
+export interface PublicMonitorView {
+  id: string;
+  name: string;
+  url: string;
+  method: MonitorMethod;
+  expected_status: number;
+  has_keyword: boolean;
+  keyword?: string;
+  timeout_ms: number;
+  interval_s: number;
+  fail_threshold: number;
+  is_public: boolean;
+  enabled: boolean;
+  status: MonitorStatus;
+  alert_state: string;
+  consecutive_failures: number;
+  last_checked_at: number;
+  last_status_code: number | null;
+  last_latency_ms: number | null;
+  last_error: string;
+  uptime_recent_pct: number | null;
+  sort_order: number;
+  checks: MonitorSparkPoint[];
+}
+
+export interface MonitorHistoryPoint {
+  ts: number;
+  uptime_pct: number;
+  checks: number;
+  ok_checks: number;
+  latency_ms: number | null;
+  latency_max_ms?: number | null;
+  status_code?: number | null;
+  error?: string;
 }

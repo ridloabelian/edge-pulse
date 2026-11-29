@@ -3,9 +3,10 @@ import { mkdirSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { createApp } from '../src/app.ts';
 import { processIngest } from '../src/services/ingest.ts';
+import { createMonitor, recordMonitorCheck } from '../src/services/monitors.ts';
 import { createNode } from '../src/services/nodes.ts';
 import { NodeSqliteStorageAdapter } from '../src/storage/node-sqlite.ts';
-import type { EdgePulseEnv } from '../src/types.ts';
+import type { EdgePulseEnv, MonitorRecord } from '../src/types.ts';
 
 function loadDotEnv(filePath: string): Record<string, string> {
   try {
@@ -153,6 +154,43 @@ async function seedDemoData(storage: NodeSqliteStorageAdapter): Promise<void> {
         [spec.id]
       );
       if (reloaded) currentNode = reloaded;
+    }
+  }
+
+  const demoMonitors = [
+    { id: 'cf-dns', name: 'Cloudflare DNS', url: 'https://1.1.1.1', method: 'HEAD', baseMs: 14 },
+    { id: 'github-api', name: 'GitHub API', url: 'https://api.github.com', method: 'GET', baseMs: 68 },
+  ];
+  for (const spec of demoMonitors) {
+    let mon = await createMonitor(
+      storage,
+      {
+        id: spec.id,
+        name: spec.name,
+        url: spec.url,
+        method: spec.method,
+        expected_status: 200,
+        interval_s: 120,
+      },
+      now - 24 * 3_600_000
+    );
+    for (let h = 24; h >= 0; h -= 1) {
+      const checkTs = now - h * 3_600_000;
+      const isMinorBlip = spec.id === 'github-api' && h === 7;
+      await recordMonitorCheck(
+        storage,
+        'Edge Pulse',
+        mon,
+        isMinorBlip
+          ? { ok: false, status_code: 503, latency_ms: 195, error: 'HTTP 503 (expected 200)' }
+          : { ok: true, status_code: 200, latency_ms: spec.baseMs + ((24 - h) % 5) * 4, error: '' },
+        checkTs
+      );
+      const reloaded = await storage.queryOne<MonitorRecord & Record<string, unknown>>(
+        `SELECT * FROM monitors WHERE id = ?`,
+        [spec.id]
+      );
+      if (reloaded) mon = reloaded;
     }
   }
 }

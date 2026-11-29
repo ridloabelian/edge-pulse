@@ -14,8 +14,23 @@ import {
   verifyNodeAuth,
 } from './security/auth.ts';
 import { isValidNodeId, signJwt } from './security/crypto.ts';
-import { evaluateOfflineNodes, notifyNodeRecovered, sendTestAlert } from './services/alerts.ts';
+import {
+  dispatchAlertEvents,
+  evaluateOfflineNodes,
+  evaluateResourceThresholds,
+  notifyNodeRecovered,
+  sendTestAlert,
+} from './services/alerts.ts';
 import { processIngest } from './services/ingest.ts';
+import {
+  checkSingleMonitor,
+  createMonitor,
+  deleteMonitor,
+  getMonitorHistory,
+  runDueMonitors,
+  toMonitorView,
+  updateMonitor,
+} from './services/monitors.ts';
 import {
   createNode,
   deleteNode,
@@ -31,7 +46,13 @@ import {
 import { D1StorageAdapter } from './storage/d1.ts';
 import { LibSqlHttpStorageAdapter } from './storage/libsql-http.ts';
 import type { StorageAdapter } from './storage/types.ts';
-import type { EdgePulseEnv, ExecutionContextLike, IngestPayload, NodeRecord } from './types.ts';
+import type {
+  EdgePulseEnv,
+  ExecutionContextLike,
+  IngestPayload,
+  MonitorRecord,
+  NodeRecord,
+} from './types.ts';
 import { renderDashboardHtml } from './ui/dashboard.ts';
 
 export function resolveStorageFromEnv(env: EdgePulseEnv): StorageAdapter {
@@ -111,7 +132,7 @@ export function createApp(options: CreateAppOptions) {
     if (path === '/api/v1/health' && method === 'GET') {
       return json({
         ok: true,
-        version: '0.1.0',
+        version: '0.2.0',
         runtime,
         storage: storage.kind,
       });
@@ -205,6 +226,40 @@ export function createApp(options: CreateAppOptions) {
       );
     }
 
+    const monHistoryMatch = /^\/api\/v1\/monitors\/([^/]+)\/history$/.exec(path);
+    if (monHistoryMatch && method === 'GET') {
+      const monitorId = decodeURIComponent(monHistoryMatch[1] ?? '');
+      if (!isValidNodeId(monitorId)) {
+        return json({ error: 'Invalid monitor ID' }, 400);
+      }
+      const rangeParam = url.searchParams.get('range') ?? '24h';
+      if (!isValidHistoryRange(rangeParam)) {
+        return json({ error: 'Invalid range' }, 400);
+      }
+      const isAdmin = await verifyAdminRequest(request, storage, env);
+      const result = await getMonitorHistory(storage, env, monitorId, rangeParam, { isAdmin });
+      if (result.status === 401) {
+        return json({ error: 'Unauthorized' }, 401, { 'Cache-Control': 'private, no-store' });
+      }
+      if (result.status === 404) {
+        return json({ error: 'Monitor not found' }, 404);
+      }
+      const cacheControl = isAdmin
+        ? 'private, no-store'
+        : 'public, s-maxage=15, stale-while-revalidate=30';
+      return json(
+        {
+          monitor_id: monitorId,
+          range: rangeParam,
+          resolution: result.resolution,
+          uptime_pct: result.uptime_pct,
+          points: result.points,
+        },
+        200,
+        { 'Cache-Control': cacheControl }
+      );
+    }
+
     if (path === '/api/v1/ingest' && method === 'POST') {
       const node = await verifyNodeAuth(request, storage);
       if (!node) {
@@ -229,15 +284,35 @@ export function createApp(options: CreateAppOptions) {
       }
 
       const result = await processIngest(storage, node, payload, request);
+      const resourceEvents = await evaluateResourceThresholds(
+        storage,
+        env,
+        {
+          id: node.id,
+          name: node.name,
+          region: result.region,
+          ram_total_mb: result.ram_total_mb,
+          disk_total_gb: result.disk_total_gb,
+        },
+        result.latest,
+        result.server_ts
+      );
       if (result.recovered_from_offline) {
         scheduleBackground(
           ctx,
           notifyNodeRecovered(storage, env, node, result.server_ts, fetchFn)
         );
       }
+      if (resourceEvents.length > 0) {
+        scheduleBackground(ctx, dispatchAlertEvents(storage, env, resourceEvents, fetchFn));
+      }
       scheduleBackground(
         ctx,
         evaluateOfflineNodes(storage, env, { force: false, now: result.server_ts, fetchFn })
+      );
+      scheduleBackground(
+        ctx,
+        runDueMonitors(storage, env, { piggyback: true, now: result.server_ts, fetchFn })
       );
 
       return json({
@@ -253,8 +328,12 @@ export function createApp(options: CreateAppOptions) {
       if (!authorized) {
         return json({ error: 'Unauthorized' }, 401);
       }
-      const summary = await evaluateOfflineNodes(storage, env, { force: true, fetchFn });
-      return json({ ok: true, ...summary });
+      const forceMonitors = url.searchParams.get('force_monitors') === '1';
+      const [summary, monitors] = await Promise.all([
+        evaluateOfflineNodes(storage, env, { force: true, fetchFn }),
+        runDueMonitors(storage, env, { force: forceMonitors, fetchFn }),
+      ]);
+      return json({ ok: true, ...summary, monitors });
     }
 
     if (path === '/api/v1/auth/login' && method === 'POST') {
@@ -401,6 +480,111 @@ export function createApp(options: CreateAppOptions) {
         return json({ ok: true, id: nodeId }, 200, { 'Cache-Control': 'private, no-store' });
       }
 
+      if (path === '/api/v1/admin/monitors' && method === 'GET') {
+        const rows = await storage.query<MonitorRecord & Record<string, unknown>>(
+          `SELECT * FROM monitors ORDER BY sort_order ASC, created_at ASC`
+        );
+        return json(
+          { monitors: rows.map((row) => toMonitorView(row, true)) },
+          200,
+          { 'Cache-Control': 'private, no-store' }
+        );
+      }
+
+      if (path === '/api/v1/admin/monitors' && method === 'POST') {
+        let body: Record<string, unknown>;
+        try {
+          body = await readBoundedJson<Record<string, unknown>>(request, 32 * 1024);
+        } catch (err) {
+          if (err instanceof PayloadTooLargeError) return json({ error: err.message }, 413);
+          return json({ error: 'Invalid JSON' }, 400);
+        }
+        try {
+          const monitor = await createMonitor(storage, {
+            id: typeof body.id === 'string' ? body.id : undefined,
+            name: String(body.name ?? ''),
+            url: String(body.url ?? ''),
+            method: typeof body.method === 'string' ? body.method : undefined,
+            expected_status:
+              body.expected_status !== undefined ? Number(body.expected_status) : undefined,
+            keyword: typeof body.keyword === 'string' ? body.keyword : undefined,
+            timeout_ms: body.timeout_ms !== undefined ? Number(body.timeout_ms) : undefined,
+            interval_s: body.interval_s !== undefined ? Number(body.interval_s) : undefined,
+            fail_threshold:
+              body.fail_threshold !== undefined ? Number(body.fail_threshold) : undefined,
+            is_public: typeof body.is_public === 'boolean' ? body.is_public : undefined,
+            enabled: typeof body.enabled === 'boolean' ? body.enabled : undefined,
+          });
+          return json(
+            { monitor: toMonitorView(monitor, true) },
+            201,
+            { 'Cache-Control': 'private, no-store' }
+          );
+        } catch (err) {
+          return json(
+            { error: err instanceof Error ? err.message : 'Failed to create monitor' },
+            400
+          );
+        }
+      }
+
+      const monCheckMatch = /^\/api\/v1\/admin\/monitors\/([^/]+)\/check$/.exec(path);
+      if (monCheckMatch && method === 'POST') {
+        const monitorId = decodeURIComponent(monCheckMatch[1] ?? '');
+        if (!isValidNodeId(monitorId)) return json({ error: 'Invalid monitor ID' }, 400);
+        const res = await checkSingleMonitor(storage, env, monitorId, fetchFn);
+        if (!res) return json({ error: 'Monitor not found' }, 404);
+        return json(res, 200, { 'Cache-Control': 'private, no-store' });
+      }
+
+      const monMatch = /^\/api\/v1\/admin\/monitors\/([^/]+)$/.exec(path);
+      if (monMatch && method === 'PATCH') {
+        const monitorId = decodeURIComponent(monMatch[1] ?? '');
+        if (!isValidNodeId(monitorId)) return json({ error: 'Invalid monitor ID' }, 400);
+        let body: Record<string, unknown>;
+        try {
+          body = await readBoundedJson<Record<string, unknown>>(request, 32 * 1024);
+        } catch {
+          return json({ error: 'Invalid JSON' }, 400);
+        }
+        try {
+          const updated = await updateMonitor(storage, monitorId, {
+            name: typeof body.name === 'string' ? body.name : undefined,
+            url: typeof body.url === 'string' ? body.url : undefined,
+            method: typeof body.method === 'string' ? body.method : undefined,
+            expected_status:
+              body.expected_status !== undefined ? Number(body.expected_status) : undefined,
+            keyword: typeof body.keyword === 'string' ? body.keyword : undefined,
+            timeout_ms: body.timeout_ms !== undefined ? Number(body.timeout_ms) : undefined,
+            interval_s: body.interval_s !== undefined ? Number(body.interval_s) : undefined,
+            fail_threshold:
+              body.fail_threshold !== undefined ? Number(body.fail_threshold) : undefined,
+            is_public: typeof body.is_public === 'boolean' ? body.is_public : undefined,
+            enabled: typeof body.enabled === 'boolean' ? body.enabled : undefined,
+            sort_order: body.sort_order !== undefined ? Number(body.sort_order) : undefined,
+          });
+          if (!updated) return json({ error: 'Monitor not found' }, 404);
+          return json(
+            { monitor: toMonitorView(updated, true) },
+            200,
+            { 'Cache-Control': 'private, no-store' }
+          );
+        } catch (err) {
+          return json(
+            { error: err instanceof Error ? err.message : 'Failed to update monitor' },
+            400
+          );
+        }
+      }
+
+      if (monMatch && method === 'DELETE') {
+        const monitorId = decodeURIComponent(monMatch[1] ?? '');
+        if (!isValidNodeId(monitorId)) return json({ error: 'Invalid monitor ID' }, 400);
+        const deleted = await deleteMonitor(storage, monitorId);
+        if (!deleted) return json({ error: 'Monitor not found' }, 404);
+        return json({ ok: true, id: monitorId }, 200, { 'Cache-Control': 'private, no-store' });
+      }
+
       if (path === '/api/v1/admin/settings' && method === 'GET') {
         const settings = await getSiteSettings(storage, env);
         return json(settings, 200, { 'Cache-Control': 'private, no-store' });
@@ -425,6 +609,16 @@ export function createApp(options: CreateAppOptions) {
             typeof body.telegram_chat_id === 'string' ? body.telegram_chat_id : undefined,
           alert_webhook_url:
             typeof body.alert_webhook_url === 'string' ? body.alert_webhook_url : undefined,
+          cpu_alert_threshold:
+            body.cpu_alert_threshold !== undefined ? Number(body.cpu_alert_threshold) : undefined,
+          ram_alert_threshold:
+            body.ram_alert_threshold !== undefined ? Number(body.ram_alert_threshold) : undefined,
+          disk_alert_threshold:
+            body.disk_alert_threshold !== undefined ? Number(body.disk_alert_threshold) : undefined,
+          alert_sustain_samples:
+            body.alert_sustain_samples !== undefined
+              ? Number(body.alert_sustain_samples)
+              : undefined,
         });
         const settings = await getSiteSettings(storage, env);
         return json(settings, 200, { 'Cache-Control': 'private, no-store' });

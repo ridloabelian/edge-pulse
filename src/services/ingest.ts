@@ -129,6 +129,10 @@ export interface IngestResult {
   report_interval_s: number;
   ping_targets: string;
   recovered_from_offline: boolean;
+  latest: LatestMetricsSnapshot;
+  ram_total_mb: number;
+  disk_total_gb: number;
+  region: string;
 }
 
 export async function processIngest(
@@ -357,5 +361,9 @@ export async function processIngest(
     report_interval_s: node.report_interval_s,
     ping_targets: node.ping_targets,
     recovered_from_offline: node.alert_state === 'offline',
+    latest: latestSnapshot,
+    ram_total_mb: ramTotalMb,
+    disk_total_gb: diskTotalGb,
+    region,
   };
 }

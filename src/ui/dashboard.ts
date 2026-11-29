@@ -47,6 +47,10 @@ button,input,select,textarea{font:inherit;color:inherit}
 .ctop{display:flex;justify-content:space-between;align-items:flex-start;gap:8px;margin-bottom:10px}
 .cname{font-weight:700;font-size:15px;display:flex;align-items:center;gap:7px}
 .badge{font-size:11px;padding:2px 6px;border-radius:6px;background:var(--card2);border:1px solid var(--border);color:var(--muted)}
+.badge.bad{border-color:var(--bad);color:var(--bad)}
+.ubars{display:flex;gap:2px;height:18px;align-items:flex-end;margin:6px 0}
+.ub{flex:1;min-width:3px;height:100%;border-radius:2px;background:var(--ok)}.ub.dn{background:var(--bad)}.ub.na{background:var(--border);opacity:.4}
+.sec-h{font-size:14px;font-weight:700;margin:18px 0 10px;display:flex;justify-content:space-between;align-items:center;color:var(--muted)}
 .bars{display:grid;gap:7px;margin-bottom:10px}
 .brow{display:grid;grid-template-columns:42px 1fr 56px;align-items:center;gap:8px;font-size:12px}
 .track{height:7px;background:var(--card2);border-radius:999px;overflow:hidden}
@@ -77,117 +81,73 @@ pre.cmd{background:var(--bg);border:1px solid var(--border);border-radius:8px;pa
 </head>
 <body>
 <div class="wrap">
-  <header>
-    <div class="brand">
-      <div class="logo">EP</div>
-      <div>
-        <h1 id="title">${safeTitle}</h1>
-        <div class="pill"><span class="dot" id="liveDot"></span><span id="liveTxt">Connecting...</span></div>
-      </div>
-    </div>
-    <div class="controls">
-      <button class="btn" id="viewBtn">Table</button>
-      <button class="btn" id="themeBtn">Theme</button>
-      <button class="btn" id="refreshBtn">Refresh</button>
-      <button class="btn pri" id="adminBtn">Admin</button>
-    </div>
-  </header>
-
-  <section class="kpis" id="kpis">
-    <div class="kpi"><div class="lbl">Nodes Online</div><div class="val" id="kOnline">0 / 0</div><div class="sub" id="kOffline">0 offline</div></div>
-    <div class="kpi"><div class="lbl">Fleet Avg CPU</div><div class="val" id="kCpu">0%</div><div class="sub">Active hosts</div></div>
-    <div class="kpi"><div class="lbl">Live Bandwidth</div><div class="val" id="kNet">0 B/s</div><div class="sub" id="kNetSub">↓ 0 · ↑ 0</div></div>
-    <div class="kpi"><div class="lbl">Total Traffic</div><div class="val" id="kTraffic">0 B</div><div class="sub" id="kTrafficSub">↓ 0 · ↑ 0</div></div>
-  </section>
-
-  <div class="toolbar">
-    <div class="tabs" id="groupTabs"></div>
-    <input class="inp" id="searchInp" placeholder="Filter by name, region, tag...">
-  </div>
-
-  <main id="content"></main>
+<header>
+<div class="brand"><div class="logo">EP</div><div><h1 id="title">${safeTitle}</h1><div class="pill"><span class="dot" id="liveDot"></span><span id="liveTxt">Connecting...</span></div></div></div>
+<div class="controls"><button class="btn" id="viewBtn">Table</button><button class="btn" id="themeBtn">Theme</button><button class="btn" id="refreshBtn">Refresh</button><button class="btn pri" id="adminBtn">Admin</button></div>
+</header>
+<section class="kpis" id="kpis">
+<div class="kpi"><div class="lbl">Nodes Online</div><div class="val" id="kOnline">0 / 0</div><div class="sub" id="kOffline">0 offline</div></div>
+<div class="kpi"><div class="lbl">Fleet Avg CPU</div><div class="val" id="kCpu">0%</div><div class="sub">Active hosts</div></div>
+<div class="kpi"><div class="lbl">Live Bandwidth</div><div class="val" id="kNet">0 B/s</div><div class="sub" id="kNetSub">↓ 0 · ↑ 0</div></div>
+<div class="kpi"><div class="lbl">Total Traffic</div><div class="val" id="kTraffic">0 B</div><div class="sub" id="kTrafficSub">↓ 0 · ↑ 0</div></div>
+<div class="kpi"><div class="lbl">HTTP Monitors</div><div class="val" id="kMon">0 / 0</div><div class="sub" id="kMonSub">0 down</div></div>
+</section>
+<div class="toolbar"><div class="tabs" id="groupTabs"></div><input class="inp" id="searchInp" placeholder="Filter name, region, tag..."></div>
+<main id="content"></main>
+<section id="monSec" class="hide"></section>
 </div>
-
-<div class="modal" id="detailModal">
-  <div class="panel">
-    <div class="phead">
-      <div><strong id="dTitle">Node</strong> <span class="badge" id="dSub"></span></div>
-      <div class="controls">
-        <div class="tabs" id="rangeTabs"></div>
-        <button class="btn sm" id="closeDetail">Close</button>
-      </div>
-    </div>
-    <div id="dMeta" class="msg"></div>
-    <div id="dProbes" class="tabs" style="margin-bottom:8px"></div>
-    <div class="charts" id="dCharts"></div>
-  </div>
+<div class="modal" id="detailModal"><div class="panel">
+<div class="phead"><div><strong id="dTitle">Node</strong> <span class="badge" id="dSub"></span></div><div class="controls"><div class="tabs" id="rangeTabs"></div><button class="btn sm" id="closeDetail">Close</button></div></div>
+<div id="dMeta" class="msg"></div><div id="dProbes" class="tabs" style="margin-bottom:8px"></div><div class="charts" id="dCharts"></div>
+</div></div>
+<div class="modal" id="adminModal"><div class="panel">
+<div class="phead"><strong>Admin Console</strong><div class="controls"><button class="btn sm hide" id="logoutBtn">Logout</button><button class="btn sm" id="closeAdmin">Close</button></div></div>
+<div id="loginBox"><div class="fgrid"><div class="field"><label>Admin Password</label><input id="loginPass" type="password" placeholder="ADMIN_PASSWORD"></div></div><button class="btn pri" id="loginBtn">Sign In</button><div id="loginMsg" class="msg hide"></div></div>
+<div id="adminBox" class="hide">
+<div class="tabs" style="margin-bottom:12px"><button class="tab on" data-atab="nodes">Nodes &amp; Tokens</button><button class="tab" data-atab="monitors">HTTP Monitors</button><button class="tab" data-atab="settings">Settings &amp; Alerts</button></div>
+<div id="aNodesTab">
+<form id="addNodeForm"><div class="fgrid">
+<div class="field"><label>Node Name *</label><input id="nName" required placeholder="sg-vps-1"></div>
+<div class="field"><label>Group</label><input id="nGroup" value="Default"></div>
+<div class="field"><label>Region (ISO)</label><input id="nRegion" placeholder="SG / ID / US"></div>
+<div class="field"><label>Interval (sec)</label><input id="nInterval" type="number" min="10" max="3600" value="60"></div>
+<div class="field"><label>Ping Targets</label><input id="nTargets" placeholder="cf=1.1.1.1,sg=8.8.8.8"></div>
+<div class="field"><label>Visibility</label><select id="nPub"><option value="1">Public</option><option value="0">Private</option></select></div>
+</div><button class="btn pri" type="submit">Create Node &amp; Scoped Token</button></form>
+<div id="tokenReveal" class="msg hide"><div><strong>One-time Token:</strong> <code id="revTok"></code></div><div class="tabs" style="margin-top:8px"><button class="tab on" data-os="sh">Linux / macOS / OpenWrt</button><button class="tab" data-os="ps">Windows PowerShell</button><button class="tab" data-os="node">Node.js Probe</button></div><pre class="cmd" id="revCmd"></pre><button class="btn sm" id="copyCmdBtn">Copy Command</button></div>
+<div id="adminNodesList" style="margin-top:14px"></div>
 </div>
-
-<div class="modal" id="adminModal">
-  <div class="panel">
-    <div class="phead">
-      <strong>Admin Console</strong>
-      <div class="controls">
-        <button class="btn sm hide" id="logoutBtn">Logout</button>
-        <button class="btn sm" id="closeAdmin">Close</button>
-      </div>
-    </div>
-    <div id="loginBox">
-      <div class="fgrid">
-        <div class="field"><label>Admin Password</label><input id="loginPass" type="password" placeholder="Enter ADMIN_PASSWORD"></div>
-      </div>
-      <button class="btn pri" id="loginBtn">Sign In</button>
-      <div id="loginMsg" class="msg hide"></div>
-    </div>
-    <div id="adminBox" class="hide">
-      <div class="tabs" style="margin-bottom:12px">
-        <button class="tab on" data-atab="nodes">Nodes &amp; Tokens</button>
-        <button class="tab" data-atab="settings">Settings &amp; Alerts</button>
-      </div>
-      <div id="aNodesTab">
-        <form id="addNodeForm">
-          <div class="fgrid">
-            <div class="field"><label>Node Name *</label><input id="nName" required placeholder="sg-vps-1"></div>
-            <div class="field"><label>Group</label><input id="nGroup" value="Default"></div>
-            <div class="field"><label>Region (ISO)</label><input id="nRegion" placeholder="SG / ID / US"></div>
-            <div class="field"><label>Interval (sec)</label><input id="nInterval" type="number" min="10" max="3600" value="60"></div>
-            <div class="field"><label>Ping Targets</label><input id="nTargets" placeholder="cf=1.1.1.1,sg=8.8.8.8"></div>
-            <div class="field"><label>Visibility</label><select id="nPub"><option value="1">Public</option><option value="0">Private</option></select></div>
-          </div>
-          <button class="btn pri" type="submit">Create Node &amp; Scoped Token</button>
-        </form>
-        <div id="tokenReveal" class="msg hide">
-          <div><strong>One-time Token:</strong> <code id="revTok"></code></div>
-          <div class="tabs" style="margin-top:8px">
-            <button class="tab on" data-os="sh">Linux / macOS / OpenWrt</button>
-            <button class="tab" data-os="ps">Windows PowerShell</button>
-            <button class="tab" data-os="node">Node.js Probe</button>
-          </div>
-          <pre class="cmd" id="revCmd"></pre>
-          <button class="btn sm" id="copyCmdBtn">Copy Command</button>
-        </div>
-        <div id="adminNodesList" style="margin-top:14px"></div>
-      </div>
-      <div id="aSettingsTab" class="hide">
-        <form id="settingsForm">
-          <div class="fgrid">
-            <div class="field"><label>Site Title</label><input id="sTitle"></div>
-            <div class="field"><label>Public Dashboard</label><select id="sPublic"><option value="true">Public</option><option value="false">Login Required</option></select></div>
-            <div class="field"><label>Offline Threshold (sec)</label><input id="sThresh" type="number" min="15" max="86400"></div>
-            <div class="field"><label>Telegram Bot Token</label><input id="sTgTok" placeholder="123456:ABC..."></div>
-            <div class="field"><label>Telegram Chat ID</label><input id="sTgChat" placeholder="-100123456"></div>
-            <div class="field"><label>Alert Webhook URL</label><input id="sWebhook" placeholder="https://example.com/hook"></div>
-          </div>
-          <div class="controls">
-            <button class="btn pri" type="submit">Save Settings</button>
-            <button class="btn" type="button" id="testAlertBtn">Send Test Alert</button>
-          </div>
-        </form>
-        <div id="settingsMsg" class="msg hide"></div>
-      </div>
-    </div>
-  </div>
+<div id="aMonitorsTab" class="hide">
+<form id="addMonForm"><div class="fgrid">
+<div class="field"><label>Name *</label><input id="mName" required placeholder="API Health"></div>
+<div class="field"><label>URL *</label><input id="mUrl" type="url" required placeholder="https://api.example.com"></div>
+<div class="field"><label>Method</label><select id="mMethod"><option>GET</option><option>HEAD</option></select></div>
+<div class="field"><label>Expect Status (0=2xx)</label><input id="mCode" type="number" min="0" max="599" value="200"></div>
+<div class="field"><label>Keyword</label><input id="mKw" placeholder="optional"></div>
+<div class="field"><label>Interval (sec)</label><input id="mInt" type="number" min="60" max="3600" value="120"></div>
+<div class="field"><label>Fail Threshold</label><input id="mFail" type="number" min="1" max="5" value="1"></div>
+<div class="field"><label>Visibility</label><select id="mPub"><option value="1">Public</option><option value="0">Private</option></select></div>
+</div><button class="btn pri" type="submit">Add HTTP Monitor</button></form>
+<div id="monMsg" class="msg hide"></div>
+<div id="adminMonsList" style="margin-top:14px"></div>
 </div>
+<div id="aSettingsTab" class="hide">
+<form id="settingsForm"><div class="fgrid">
+<div class="field"><label>Site Title</label><input id="sTitle"></div>
+<div class="field"><label>Public Dashboard</label><select id="sPublic"><option value="true">Public</option><option value="false">Login Required</option></select></div>
+<div class="field"><label>Offline Threshold (sec)</label><input id="sThresh" type="number" min="15" max="86400"></div>
+<div class="field"><label>CPU Alert % (0=off)</label><input id="sCpuThr" type="number" min="0" max="100"></div>
+<div class="field"><label>RAM Alert % (0=off)</label><input id="sRamThr" type="number" min="0" max="100"></div>
+<div class="field"><label>Disk Alert % (0=off)</label><input id="sDiskThr" type="number" min="0" max="100"></div>
+<div class="field"><label>Sustain Samples</label><input id="sSustain" type="number" min="1" max="10"></div>
+<div class="field"><label>Telegram Bot Token</label><input id="sTgTok" placeholder="123456:ABC..."></div>
+<div class="field"><label>Telegram Chat ID</label><input id="sTgChat" placeholder="-100123456"></div>
+<div class="field"><label>Alert Webhook URL</label><input id="sWebhook" placeholder="https://hooks.example.com"></div>
+</div><div class="controls"><button class="btn pri" type="submit">Save Settings</button><button class="btn" type="button" id="testAlertBtn">Send Test Alert</button></div></form>
+<div id="settingsMsg" class="msg hide"></div>
+</div>
+</div>
+</div></div>
 
 <script>
 const $=id=>document.getElementById(id);
@@ -195,7 +155,7 @@ const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&
 const fmtB=b=>{b=Number(b||0);if(b<1024)return b.toFixed(0)+' B';const u=['KB','MB','GB','TB','PB'];let i=-1;while(b>=1024&&i<u.length-1){b/=1024;i++}return b.toFixed(b<10?1:0)+' '+u[i]};
 const fmtUp=s=>{if(!s||s<=0)return '-';const d=Math.floor(s/86400),h=Math.floor((s%86400)/3600),m=Math.floor((s%3600)/60);return (d?d+'d ':'')+(h?h+'h ':'')+m+'m'};
 const clr=p=>p>=85?'var(--bad)':p>=65?'var(--warn)':'var(--ok)';
-let snap=null,etag='',view=localStorage.getItem('ep_view')||'cards',group='All',query='',curNode=null,curRange='24h',curToken='',curOs='sh',timer=null;
+let snap=null,etag='',view=localStorage.getItem('ep_view')||'cards',group='All',query='',curId='',curKind='node',curRange='24h',curToken='',curOs='sh',timer=null;
 
 function applyTheme(t){document.documentElement.setAttribute('data-theme',t);localStorage.setItem('ep_theme',t)}
 applyTheme(localStorage.getItem('ep_theme')||'dark');
@@ -241,6 +201,9 @@ function render(){
   $('kNetSub').textContent='↓ '+fmtB(s.total_rx_bps)+'/s · ↑ '+fmtB(s.total_tx_bps)+'/s';
   $('kTraffic').textContent=fmtB(s.total_rx_bytes+s.total_tx_bytes);
   $('kTrafficSub').textContent='↓ '+fmtB(s.total_rx_bytes)+' · ↑ '+fmtB(s.total_tx_bytes);
+  const ms=snap.monitor_summary||{total:0,up:0,down:0,pending:0};
+  $('kMon').textContent=ms.up+' / '+ms.total;
+  $('kMonSub').textContent=ms.down+' down'+(ms.pending?' · '+ms.pending+' wait':'');
   $('adminBtn').textContent=snap.is_admin?'Admin ✓':'Admin';
 
   const groups=['All',...new Set(snap.nodes.map(n=>n.group_name||'Default'))];
@@ -252,31 +215,45 @@ function render(){
     if(!q)return true;
     return [n.name,n.id,n.region,n.os,...(n.tags||[])].join(' ').toLowerCase().includes(q);
   });
+  const mons=(snap.monitors||[]).filter(m=>!q||[m.name,m.id,m.url,m.status].join(' ').toLowerCase().includes(q));
 
   if(!list.length){
-    $('content').innerHTML='<div class="empty">No nodes match. Open <strong>Admin</strong> to add your first server or adjust filters.</div>';
-    return;
-  }
-
-  if(view==='table'){
+    $('content').innerHTML=mons.length?'':'<div class="empty">No nodes match. Open <strong>Admin</strong> to add your first server or adjust filters.</div>';
+  }else if(view==='table'){
     $('content').innerHTML='<div class="tbl-wrap"><table><thead><tr><th>Node</th><th>Region</th><th>CPU</th><th>RAM</th><th>Disk</th><th>Net ↓/↑</th><th>Load</th><th>Ping</th><th>Uptime</th></tr></thead><tbody>'+
       list.map(n=>{
         const m=n.latest||{},ramPct=n.ram_total_mb?Math.min(100,(m.ram_used_mb/n.ram_total_mb)*100):0,dskPct=n.disk_total_gb?Math.min(100,(m.disk_used_gb/n.disk_total_gb)*100):0;
-        return '<tr data-id="'+esc(n.id)+'"><td><span class="dot '+(n.online?'':'off')+'"></span> '+esc(n.name)+'</td><td>'+esc(n.region||'-')+'</td><td>'+Number(m.cpu||0).toFixed(1)+'%</td><td>'+ramPct.toFixed(0)+'%</td><td>'+dskPct.toFixed(0)+'%</td><td>'+fmtB(m.net_rx_bps)+'/s / '+fmtB(m.net_tx_bps)+'/s</td><td>'+Number(m.load1||0).toFixed(2)+'</td><td>'+(m.ping_ms!=null?m.ping_ms+'ms':'-')+'</td><td>'+fmtUp(m.uptime_s)+'</td></tr>';
+        const al=n.active_alerts?.length?' <span class="badge bad">⚠ '+esc(n.active_alerts.join(',').toUpperCase())+'</span>':'';
+        return '<tr data-id="'+esc(n.id)+'"><td><span class="dot '+(n.online?'':'off')+'"></span> '+esc(n.name)+al+'</td><td>'+esc(n.region||'-')+'</td><td>'+Number(m.cpu||0).toFixed(1)+'%</td><td>'+ramPct.toFixed(0)+'%</td><td>'+dskPct.toFixed(0)+'%</td><td>'+fmtB(m.net_rx_bps)+'/s / '+fmtB(m.net_tx_bps)+'/s</td><td>'+Number(m.load1||0).toFixed(2)+'</td><td>'+(m.ping_ms!=null?m.ping_ms+'ms':'-')+'</td><td>'+fmtUp(m.uptime_s)+'</td></tr>';
       }).join('')+'</tbody></table></div>';
-    return;
+  }else{
+    $('content').innerHTML='<div class="grid">'+list.map(n=>{
+      const m=n.latest||{},cpu=Number(m.cpu||0),ramPct=n.ram_total_mb?Math.min(100,(m.ram_used_mb/n.ram_total_mb)*100):0,dskPct=n.disk_total_gb?Math.min(100,(m.disk_used_gb/n.disk_total_gb)*100):0;
+      const bar=(lbl,pct,txt)=>'<div class="brow"><span>'+lbl+'</span><div class="track"><div class="fill" style="width:'+pct.toFixed(1)+'%;background:'+clr(pct)+'"></div></div><span style="text-align:right">'+esc(txt)+'</span></div>';
+      const al=n.active_alerts?.length?'<span class="badge bad">⚠ '+esc(n.active_alerts.join(',').toUpperCase())+'</span> ':'';
+      return '<article class="card" data-id="'+esc(n.id)+'">'+
+        '<div class="ctop"><div class="cname"><span class="dot '+(n.online?'':(n.last_seen_at?'off':'wait'))+'"></span><span>'+esc(n.name)+'</span></div><div>'+al+(n.region?'<span class="badge">'+esc(n.region)+'</span> ':'')+'<span class="badge">'+esc(n.arch||'-')+'</span></div></div>'+
+        '<div class="bars">'+bar('CPU',cpu,cpu.toFixed(1)+'%')+bar('RAM',ramPct,ramPct.toFixed(0)+'%')+bar('Disk',dskPct,dskPct.toFixed(0)+'%')+'</div>'+
+        svgSpark(m.sparkline)+
+        '<div class="meta"><span>↓ '+fmtB(m.net_rx_bps)+'/s · ↑ '+fmtB(m.net_tx_bps)+'/s</span><span>'+(m.ping_ms!=null?m.ping_ms+'ms · ':'')+'Up '+fmtUp(m.uptime_s)+'</span></div>'+
+        '</article>';
+    }).join('')+'</div>';
   }
 
-  $('content').innerHTML='<div class="grid">'+list.map(n=>{
-    const m=n.latest||{},cpu=Number(m.cpu||0),ramPct=n.ram_total_mb?Math.min(100,(m.ram_used_mb/n.ram_total_mb)*100):0,dskPct=n.disk_total_gb?Math.min(100,(m.disk_used_gb/n.disk_total_gb)*100):0;
-    const bar=(lbl,pct,txt)=>'<div class="brow"><span>'+lbl+'</span><div class="track"><div class="fill" style="width:'+pct.toFixed(1)+'%;background:'+clr(pct)+'"></div></div><span style="text-align:right">'+esc(txt)+'</span></div>';
-    return '<article class="card" data-id="'+esc(n.id)+'">'+
-      '<div class="ctop"><div class="cname"><span class="dot '+(n.online?'':(n.last_seen_at?'off':'wait'))+'"></span><span>'+esc(n.name)+'</span></div><div>'+(n.region?'<span class="badge">'+esc(n.region)+'</span> ':'')+'<span class="badge">'+esc(n.arch||'-')+'</span></div></div>'+
-      '<div class="bars">'+bar('CPU',cpu,cpu.toFixed(1)+'%')+bar('RAM',ramPct,ramPct.toFixed(0)+'%')+bar('Disk',dskPct,dskPct.toFixed(0)+'%')+'</div>'+
-      svgSpark(m.sparkline)+
-      '<div class="meta"><span>↓ '+fmtB(m.net_rx_bps)+'/s · ↑ '+fmtB(m.net_tx_bps)+'/s</span><span>'+(m.ping_ms!=null?m.ping_ms+'ms · ':'')+'Up '+fmtUp(m.uptime_s)+'</span></div>'+
-      '</article>';
-  }).join('')+'</div>';
+  $('monSec').classList.toggle('hide',!(snap.monitors&&snap.monitors.length));
+  if(snap.monitors&&snap.monitors.length){
+    $('monSec').innerHTML='<div class="sec-h"><span>HTTP Uptime Monitors</span><span>'+ms.up+' / '+ms.total+' up</span></div>'+
+      (mons.length?'<div class="grid">'+mons.map(m=>{
+        const ch=m.checks||[],pad=Math.max(0,30-ch.length);
+        const bars='<i class="ub na"></i>'.repeat(pad)+ch.map(c=>'<i class="ub '+(c.ok?'':'dn')+'" title="'+esc((c.code||'-')+' · '+(c.ms!=null?c.ms+'ms':'err'))+'"></i>').join('');
+        return '<article class="card" data-mid="'+esc(m.id)+'">'+
+          '<div class="ctop"><div class="cname"><span class="dot '+(m.status==='up'?'':(m.status==='down'?'off':'wait'))+'"></span><span>'+esc(m.name)+'</span></div><div><span class="badge">'+(m.last_status_code||esc(m.method))+'</span> <span class="badge">'+(m.last_latency_ms!=null?m.last_latency_ms+'ms':'-')+'</span></div></div>'+
+          '<div class="sub" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+esc(m.url)+'</div>'+
+          '<div class="ubars">'+bars+'</div>'+
+          '<div class="meta"><span>Uptime '+(m.uptime_recent_pct!=null?m.uptime_recent_pct.toFixed(1)+'%':'-')+'</span><span>'+esc(m.last_error||(m.last_checked_at?'Every '+m.interval_s+'s':'Pending'))+'</span></div>'+
+          '</article>';
+      }).join('')+'</div>':'<div class="empty">No monitors match filter.</div>');
+  }
 }
 
 async function poll(force=false){
@@ -295,7 +272,7 @@ async function poll(force=false){
   snap=r.data;
   $('liveDot').className='dot';$('liveTxt').textContent='Live · 5s';
   render();
-  if(snap.is_admin&&$('adminModal').classList.contains('open'))renderAdminNodes();
+  if(snap.is_admin&&$('adminModal').classList.contains('open')){renderAdminNodes();renderAdminMons()}
 }
 
 function schedule(){
@@ -307,15 +284,32 @@ document.addEventListener('visibilitychange',()=>{
   else{$('liveTxt').textContent='Paused (hidden)'}
 });
 
-async function openDetail(id){
-  curNode=snap?.nodes?.find(n=>n.id===id);
-  if(!curNode)return;
-  $('dTitle').textContent=curNode.name;
-  $('dSub').textContent=[curNode.region,curNode.os,curNode.arch].filter(Boolean).join(' · ')||curNode.id;
-  const m=curNode.latest||{};
-  $('dMeta').textContent='CPU: '+(curNode.cpu_model||'-')+' ('+curNode.cpu_cores+'c) | RAM: '+Math.round(m.ram_used_mb||0)+'/'+Math.round(curNode.ram_total_mb||0)+' MB | Disk: '+Number(m.disk_used_gb||0).toFixed(1)+'/'+Number(curNode.disk_total_gb||0).toFixed(1)+' GB | Load: '+(m.load1??0)+(curNode.ip_v4?' | IPv4: '+curNode.ip_v4:'');
-  $('dProbes').innerHTML=(m.probes||[]).map(p=>'<span class="badge">'+esc(p.name)+': '+(p.ms!=null?p.ms+'ms':'timeout')+'</span>').join('');
+async function openDetail(id,kind='node'){
+  curId=id;curKind=kind;
   $('rangeTabs').innerHTML=['1h','6h','24h','7d','30d','365d'].map(r=>'<button class="tab '+(r===curRange?'on':'')+'" data-r="'+r+'">'+r+'</button>').join('');
+  if(kind==='monitor'){
+    const mon=snap?.monitors?.find(x=>x.id===id);
+    if(!mon)return;
+    $('dTitle').textContent=mon.name;
+    $('dSub').textContent=mon.method+' · '+mon.status.toUpperCase();
+    $('dProbes').innerHTML='';
+    $('detailModal').classList.add('open');
+    $('dCharts').innerHTML='<div class="sub">Loading...</div>';
+    const res=await api('/api/v1/monitors/'+encodeURIComponent(id)+'/history?range='+curRange);
+    const pts=res.data?.points||[];
+    $('dMeta').textContent='URL: '+mon.url+' | Expect: '+(mon.expected_status||'2xx')+' | Interval: '+mon.interval_s+'s | Uptime ('+curRange+'): '+(res.data?.uptime_pct!=null?res.data.uptime_pct+'%':'-')+(mon.last_error?' | Error: '+mon.last_error:'');
+    $('dCharts').innerHTML=
+      '<div class="cbox"><h4>Latency (ms)</h4>'+svgLine(pts,'latency_ms','latency_max_ms','ms','#38bdf8')+'</div>'+
+      '<div class="cbox"><h4>Uptime (%)</h4>'+svgLine(pts,'uptime_pct',null,'%','#22c55e')+'</div>';
+    return;
+  }
+  const node=snap?.nodes?.find(n=>n.id===id);
+  if(!node)return;
+  $('dTitle').textContent=node.name;
+  $('dSub').textContent=[node.region,node.os,node.arch].filter(Boolean).join(' · ')||node.id;
+  const m=node.latest||{};
+  $('dMeta').textContent='CPU: '+(node.cpu_model||'-')+' ('+node.cpu_cores+'c) | RAM: '+Math.round(m.ram_used_mb||0)+'/'+Math.round(node.ram_total_mb||0)+' MB | Disk: '+Number(m.disk_used_gb||0).toFixed(1)+'/'+Number(node.disk_total_gb||0).toFixed(1)+' GB | Load: '+(m.load1??0)+(node.ip_v4?' | IPv4: '+node.ip_v4:'');
+  $('dProbes').innerHTML=(m.probes||[]).map(p=>'<span class="badge">'+esc(p.name)+': '+(p.ms!=null?p.ms+'ms':'timeout')+'</span>').join('');
   $('detailModal').classList.add('open');
   $('dCharts').innerHTML='<div class="sub">Loading...</div>';
   const res=await api('/api/v1/nodes/'+encodeURIComponent(id)+'/history?range='+curRange);
@@ -348,6 +342,13 @@ function renderAdminNodes(){
     '</tbody></table></div>':'<div class="sub">No nodes yet.</div>';
 }
 
+function renderAdminMons(){
+  const mons=snap?.monitors||[];
+  $('adminMonsList').innerHTML=mons.length?'<div class="tbl-wrap"><table><thead><tr><th>Name</th><th>URL</th><th>Status</th><th>Latency</th><th>Actions</th></tr></thead><tbody>'+
+    mons.map(m=>'<tr><td>'+esc(m.name)+'</td><td style="max-width:220px;overflow:hidden;text-overflow:ellipsis">'+esc(m.url)+'</td><td>'+esc(m.status)+'</td><td>'+(m.last_latency_ms!=null?m.last_latency_ms+'ms':'-')+'</td><td><button class="btn sm" data-mchk="'+esc(m.id)+'">Check</button> <button class="btn sm danger" data-mdel="'+esc(m.id)+'">Delete</button></td></tr>').join('')+
+    '</tbody></table></div>':'<div class="sub">No monitors yet.</div>';
+}
+
 async function openAdmin(){
   $('adminModal').classList.add('open');
   const me=await api('/api/v1/auth/me');
@@ -357,12 +358,16 @@ async function openAdmin(){
   $('logoutBtn').classList.toggle('hide',!ok);
   if(ok){
     await poll(true);
-    renderAdminNodes();
+    renderAdminNodes();renderAdminMons();
     const sr=await api('/api/v1/admin/settings');
     if(sr.ok&&sr.data){
       $('sTitle').value=sr.data.site_title||'Edge Pulse';
       $('sPublic').value=String(sr.data.public_dashboard!==false);
       $('sThresh').value=sr.data.offline_threshold_s||180;
+      $('sCpuThr').value=sr.data.cpu_alert_threshold??0;
+      $('sRamThr').value=sr.data.ram_alert_threshold??0;
+      $('sDiskThr').value=sr.data.disk_alert_threshold??0;
+      $('sSustain').value=sr.data.alert_sustain_samples??2;
       $('sTgTok').value=sr.data.telegram_bot_token||'';
       $('sTgChat').value=sr.data.telegram_chat_id||'';
       $('sWebhook').value=sr.data.alert_webhook_url||'';
@@ -379,8 +384,9 @@ $('closeDetail').onclick=()=>$('detailModal').classList.remove('open');
 $('closeAdmin').onclick=()=>$('adminModal').classList.remove('open');
 $('searchInp').oninput=e=>{query=e.target.value;render()};
 $('groupTabs').onclick=e=>{const g=e.target.dataset?.g;if(g){group=g;render()}};
-$('rangeTabs').onclick=e=>{const r=e.target.dataset?.r;if(r&&curNode){curRange=r;openDetail(curNode.id)}};
-$('content').onclick=e=>{const el=e.target.closest('[data-id]');if(el)openDetail(el.dataset.id)};
+$('rangeTabs').onclick=e=>{const r=e.target.dataset?.r;if(r&&curId){curRange=r;openDetail(curId,curKind)}};
+$('content').onclick=e=>{const el=e.target.closest('[data-id]');if(el)openDetail(el.dataset.id,'node')};
+$('monSec').onclick=e=>{const el=e.target.closest('[data-mid]');if(el)openDetail(el.dataset.mid,'monitor')};
 
 $('loginBtn').onclick=async()=>{
   const r=await api('/api/v1/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password:$('loginPass').value})});
@@ -392,8 +398,10 @@ $('logoutBtn').onclick=async()=>{await api('/api/v1/auth/logout',{method:'POST'}
 document.querySelectorAll('[data-atab]').forEach(b=>b.onclick=()=>{
   document.querySelectorAll('[data-atab]').forEach(x=>x.classList.remove('on'));
   b.classList.add('on');
-  $('aNodesTab').classList.toggle('hide',b.dataset.atab!=='nodes');
-  $('aSettingsTab').classList.toggle('hide',b.dataset.atab!=='settings');
+  const t=b.dataset.atab;
+  $('aNodesTab').classList.toggle('hide',t!=='nodes');
+  $('aMonitorsTab').classList.toggle('hide',t!=='monitors');
+  $('aSettingsTab').classList.toggle('hide',t!=='settings');
 });
 
 document.querySelectorAll('[data-os]').forEach(b=>b.onclick=()=>{
@@ -419,12 +427,30 @@ $('adminNodesList').onclick=async e=>{
   if(del&&confirm('Delete node '+del+'?')){await api('/api/v1/admin/nodes/'+encodeURIComponent(del),{method:'DELETE'});await poll(true)}
 };
 
+$('addMonForm').onsubmit=async e=>{
+  e.preventDefault();
+  const r=await api('/api/v1/admin/monitors',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({
+    name:$('mName').value,url:$('mUrl').value,method:$('mMethod').value,expected_status:Number($('mCode').value||0),
+    keyword:$('mKw').value,interval_s:Number($('mInt').value||120),fail_threshold:Number($('mFail').value||1),is_public:$('mPub').value==='1'
+  })});
+  $('monMsg').textContent=r.ok?'Monitor created.':(r.data?.error||'Create failed');$('monMsg').classList.remove('hide');
+  if(r.ok){$('addMonForm').reset();$('mCode').value='200';$('mInt').value='120';$('mFail').value='1';await poll(true)}
+};
+
+$('adminMonsList').onclick=async e=>{
+  const chk=e.target.dataset?.mchk,del=e.target.dataset?.mdel;
+  if(chk){const r=await api('/api/v1/admin/monitors/'+encodeURIComponent(chk)+'/check',{method:'POST'});$('monMsg').textContent=r.ok?'Checked: '+(r.data?.check?.ok?'UP':'DOWN ('+(r.data?.check?.error||r.data?.check?.status_code)+')'):'Check failed';$('monMsg').classList.remove('hide');await poll(true)}
+  if(del&&confirm('Delete monitor '+del+'?')){await api('/api/v1/admin/monitors/'+encodeURIComponent(del),{method:'DELETE'});await poll(true)}
+};
+
 $('settingsForm').onsubmit=async e=>{
   e.preventDefault();
   const r=await api('/api/v1/admin/settings',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({
     site_title:$('sTitle').value,public_dashboard:$('sPublic').value==='true',
-    offline_threshold_s:Number($('sThresh').value||180),telegram_bot_token:$('sTgTok').value,
-    telegram_chat_id:$('sTgChat').value,alert_webhook_url:$('sWebhook').value
+    offline_threshold_s:Number($('sThresh').value||180),
+    cpu_alert_threshold:Number($('sCpuThr').value||0),ram_alert_threshold:Number($('sRamThr').value||0),
+    disk_alert_threshold:Number($('sDiskThr').value||0),alert_sustain_samples:Number($('sSustain').value||2),
+    telegram_bot_token:$('sTgTok').value,telegram_chat_id:$('sTgChat').value,alert_webhook_url:$('sWebhook').value
   })});
   $('settingsMsg').textContent=r.ok?'Settings saved.':'Save failed';$('settingsMsg').classList.remove('hide');poll(true);
 };
@@ -438,5 +464,5 @@ $('testAlertBtn').onclick=async()=>{
 poll(true);schedule();
 </script>
 </body>
-</html>`;
+</html>`.replace(/\n[ \t]+/g, '\n').replace(/\n{2,}/g, '\n');
 }

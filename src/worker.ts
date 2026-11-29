@@ -25,7 +25,15 @@ export default {
   async scheduled(_event: { cron: string; scheduledTime: number }, env: EdgePulseEnv, ctx: ExecutionContextLike): Promise<void> {
     const storage = getWorkerStorage(env);
     await storage.init();
-    const { evaluateOfflineNodes } = await import('./services/alerts.ts');
-    ctx.waitUntil(evaluateOfflineNodes(storage, env, { force: true }));
+    const [{ evaluateOfflineNodes }, { runDueMonitors }] = await Promise.all([
+      import('./services/alerts.ts'),
+      import('./services/monitors.ts'),
+    ]);
+    ctx.waitUntil(
+      Promise.all([
+        evaluateOfflineNodes(storage, env, { force: true }),
+        runDueMonitors(storage, env, { force: false }),
+      ])
+    );
   },
 };

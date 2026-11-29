@@ -5,10 +5,13 @@ import type {
   HistoryPoint,
   HistoryRange,
   NodeRecord,
+  PublicMonitorView,
   PublicNodeView,
+  ResourceAlertMetric,
   SiteSettingsMap,
 } from '../types.ts';
 import { parseLatestJson } from './ingest.ts';
+import { listMonitorsForSnapshot } from './monitors.ts';
 
 export async function getSiteSettings(
   storage: StorageAdapter,
@@ -29,6 +32,17 @@ export async function getSiteSettings(
     Number.isFinite(thresholdRaw) && thresholdRaw >= 15 ? Math.round(thresholdRaw) : 180;
 
   const publicRaw = map.get('public_dashboard') ?? env.PUBLIC_DASHBOARD ?? 'true';
+  const clampPct = (raw: string | undefined): number => {
+    const n = Number(raw ?? '0');
+    if (!Number.isFinite(n) || n <= 0) return 0;
+    return Math.min(100, Math.round(n));
+  };
+  const sustainRaw = Number(map.get('alert_sustain_samples') ?? env.ALERT_SUSTAIN_SAMPLES ?? '2');
+  const alertSustainSamples =
+    Number.isFinite(sustainRaw) && sustainRaw >= 1
+      ? Math.min(10, Math.round(sustainRaw))
+      : 2;
+
   return {
     site_title: (map.get('site_title') ?? env.SITE_TITLE ?? 'Edge Pulse').trim() || 'Edge Pulse',
     public_dashboard: publicRaw !== 'false' && publicRaw !== '0',
@@ -36,6 +50,10 @@ export async function getSiteSettings(
     telegram_bot_token: (map.get('telegram_bot_token') ?? env.TELEGRAM_BOT_TOKEN ?? '').trim(),
     telegram_chat_id: (map.get('telegram_chat_id') ?? env.TELEGRAM_CHAT_ID ?? '').trim(),
     alert_webhook_url: (map.get('alert_webhook_url') ?? env.ALERT_WEBHOOK_URL ?? '').trim(),
+    cpu_alert_threshold: clampPct(map.get('cpu_alert_threshold') ?? env.CPU_ALERT_THRESHOLD),
+    ram_alert_threshold: clampPct(map.get('ram_alert_threshold') ?? env.RAM_ALERT_THRESHOLD),
+    disk_alert_threshold: clampPct(map.get('disk_alert_threshold') ?? env.DISK_ALERT_THRESHOLD),
+    alert_sustain_samples: alertSustainSamples,
   };
 }
 
@@ -48,9 +66,20 @@ export async function saveSiteSettings(
     telegram_bot_token: string;
     telegram_chat_id: string;
     alert_webhook_url: string;
+    cpu_alert_threshold: number;
+    ram_alert_threshold: number;
+    disk_alert_threshold: number;
+    alert_sustain_samples: number;
   }>
 ): Promise<void> {
   const entries: Array<[string, string]> = [];
+  const disabledMetrics: ResourceAlertMetric[] = [];
+  const clampPctVal = (v: number): number => {
+    const n = Number(v);
+    if (!Number.isFinite(n) || n <= 0) return 0;
+    return Math.min(100, Math.round(n));
+  };
+
   if (patch.site_title !== undefined) {
     entries.push(['site_title', String(patch.site_title).trim().slice(0, 64) || 'Edge Pulse']);
   }
@@ -70,14 +99,38 @@ export async function saveSiteSettings(
   if (patch.alert_webhook_url !== undefined) {
     entries.push(['alert_webhook_url', String(patch.alert_webhook_url).trim()]);
   }
+  if (patch.cpu_alert_threshold !== undefined) {
+    const val = clampPctVal(patch.cpu_alert_threshold);
+    entries.push(['cpu_alert_threshold', String(val)]);
+    if (val === 0) disabledMetrics.push('cpu');
+  }
+  if (patch.ram_alert_threshold !== undefined) {
+    const val = clampPctVal(patch.ram_alert_threshold);
+    entries.push(['ram_alert_threshold', String(val)]);
+    if (val === 0) disabledMetrics.push('ram');
+  }
+  if (patch.disk_alert_threshold !== undefined) {
+    const val = clampPctVal(patch.disk_alert_threshold);
+    entries.push(['disk_alert_threshold', String(val)]);
+    if (val === 0) disabledMetrics.push('disk');
+  }
+  if (patch.alert_sustain_samples !== undefined) {
+    const n = Number(patch.alert_sustain_samples);
+    const val = Number.isFinite(n) ? Math.max(1, Math.min(10, Math.round(n))) : 2;
+    entries.push(['alert_sustain_samples', String(val)]);
+  }
 
-  if (entries.length === 0) return;
-  await storage.batch(
-    entries.map(([key, value]) => ({
+  if (entries.length === 0 && disabledMetrics.length === 0) return;
+  await storage.batch([
+    ...entries.map(([key, value]) => ({
       sql: `INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)`,
       params: [key, value],
-    }))
-  );
+    })),
+    ...disabledMetrics.map((metric) => ({
+      sql: `DELETE FROM node_alert_states WHERE metric = ?`,
+      params: [metric],
+    })),
+  ]);
 }
 
 export interface CreateNodeInput {
@@ -233,6 +286,7 @@ export async function deleteNode(storage: StorageAdapter, nodeId: string): Promi
   await storage.batch([
     { sql: `DELETE FROM metrics_raw WHERE node_id = ?`, params: [nodeId] },
     { sql: `DELETE FROM metrics_hourly WHERE node_id = ?`, params: [nodeId] },
+    { sql: `DELETE FROM node_alert_states WHERE node_id = ?`, params: [nodeId] },
     { sql: `DELETE FROM nodes WHERE id = ?`, params: [nodeId] },
   ]);
   return true;
@@ -242,7 +296,8 @@ export function toNodeView(
   node: NodeRecord,
   isAdmin: boolean,
   offlineThresholdMs: number,
-  nowMs: number
+  nowMs: number,
+  activeAlerts: ResourceAlertMetric[] = []
 ): PublicNodeView {
   const online = node.last_seen_at > 0 && nowMs - node.last_seen_at <= offlineThresholdMs;
   const tags = node.tags
@@ -275,6 +330,7 @@ export function toNodeView(
     agent_version: node.agent_version,
     last_seen_at: node.last_seen_at,
     sort_order: node.sort_order,
+    active_alerts: activeAlerts,
     latest: parseLatestJson(node.latest_json),
   };
 
@@ -307,6 +363,13 @@ export interface SnapshotResponse {
       total_tx_bytes: number;
     };
     nodes: PublicNodeView[];
+    monitor_summary: {
+      total: number;
+      up: number;
+      down: number;
+      pending: number;
+    };
+    monitors: PublicMonitorView[];
   };
 }
 
@@ -337,16 +400,32 @@ export async function getDashboardSnapshot(
           total_tx_bytes: 0,
         },
         nodes: [],
+        monitor_summary: { total: 0, up: 0, down: 0, pending: 0 },
+        monitors: [],
       },
     };
   }
 
-  const rows = await storage.query<NodeRecord>(
-    `SELECT * FROM nodes ORDER BY sort_order ASC, created_at ASC`
-  );
+  const [rows, alertRows, monitorData] = await Promise.all([
+    storage.query<NodeRecord>(`SELECT * FROM nodes ORDER BY sort_order ASC, created_at ASC`),
+    storage.query<{ node_id: string; metric: ResourceAlertMetric }>(
+      `SELECT node_id, metric FROM node_alert_states WHERE state = 'firing'`
+    ),
+    listMonitorsForSnapshot(storage, isAdmin),
+  ]);
+
+  const alertMap = new Map<string, ResourceAlertMetric[]>();
+  for (const row of alertRows) {
+    const list = alertMap.get(row.node_id) ?? [];
+    list.push(row.metric);
+    alertMap.set(row.node_id, list);
+  }
+
   const visibleRows = isAdmin ? rows : rows.filter((n) => n.is_public === 1);
   const offlineThresholdMs = settings.offline_threshold_s * 1000;
-  const nodes = visibleRows.map((row) => toNodeView(row, isAdmin, offlineThresholdMs, now));
+  const nodes = visibleRows.map((row) =>
+    toNodeView(row, isAdmin, offlineThresholdMs, now, alertMap.get(row.id) ?? [])
+  );
 
   let onlineCount = 0;
   let cpuSum = 0;
@@ -381,6 +460,15 @@ export async function getDashboardSnapshot(
         n.last_seen_at,
         n.sort_order,
         n.latest.ts,
+        n.active_alerts,
+      ]),
+      monitors: monitorData.monitors.map((m) => [
+        m.id,
+        m.name,
+        m.status,
+        m.last_checked_at,
+        m.last_latency_ms,
+        m.sort_order,
       ]),
     })
   );
@@ -404,6 +492,8 @@ export async function getDashboardSnapshot(
         total_tx_bytes: totalTxBytes,
       },
       nodes,
+      monitor_summary: monitorData.summary,
+      monitors: monitorData.monitors,
     },
   };
 }

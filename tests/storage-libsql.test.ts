@@ -9,6 +9,7 @@ import {
   normalizeLibSqlEndpoint,
 } from '../src/storage/libsql-http.ts';
 import { NodeSqliteStorageAdapter } from '../src/storage/node-sqlite.ts';
+import { SCHEMA_STATEMENTS } from '../src/storage/schema.ts';
 
 test('normalizeLibSqlEndpoint handles libsql, https, http, and pipeline suffixes', () => {
   assert.equal(
@@ -48,8 +49,8 @@ test('LibSqlHttpStorageAdapter executes query, execute, and batch over /v2/pipel
       body,
     });
 
-    if (body.requests.length === 5) {
-      // initSchema batch (4 DDL + close)
+    if (body.requests.length === SCHEMA_STATEMENTS.length + 1) {
+      // initSchema batch (DDL + close)
       return new Response(
         JSON.stringify({
           results: body.requests.map((r) => ({
