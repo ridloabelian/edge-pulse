@@ -3,6 +3,7 @@
   "name": "edge-pulse",
   "main": "src/worker.ts",
   "compatibility_date": "2025-05-01",
+  "preview_urls": false,
   "observability": {
     "enabled": true
   },
@@ -22,4 +23,11 @@
     "PUBLIC_DASHBOARD": "true",
     "OFFLINE_THRESHOLD_SECONDS": "180"
   }
+  // Optional production hardening when moved exclusively to a custom domain:
+  // "workers_dev": false, // Keep true/unset while serving on edge-pulse.ridloabelian.workers.dev
+  // "ratelimits": [
+  //   { "name": "AUTH_LIMIT", "namespace_id": "5001", "simple": { "limit": 10, "period": 60 } },
+  //   { "name": "INGEST_LIMIT", "namespace_id": "5002", "simple": { "limit": 120, "period": 60 } },
+  //   { "name": "READ_LIMIT", "namespace_id": "5003", "simple": { "limit": 120, "period": 60 } }
+  // ]
 }

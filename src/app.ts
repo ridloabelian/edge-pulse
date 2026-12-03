@@ -52,6 +52,7 @@ import type {
   IngestPayload,
   MonitorRecord,
   NodeRecord,
+  RateLimitBindingLike,
 } from './types.ts';
 import { renderDashboardHtml } from './ui/dashboard.ts';
 
@@ -100,6 +101,66 @@ function scheduleBackground(
   }
 }
 
+function getClientIpKey(request: Request, prefix: string): string {
+  const ip =
+    request.headers.get('cf-connecting-ip')?.trim() ||
+    request.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ||
+    'unknown';
+  return `${prefix}:${ip}`;
+}
+
+async function checkRateLimit(
+  limiter: RateLimitBindingLike | undefined,
+  key: string
+): Promise<Response | null> {
+  if (!limiter) return null;
+  const { success } = await limiter.limit({ key });
+  if (success) return null;
+  return json(
+    { error: 'Rate limit exceeded' },
+    429,
+    {
+      'Retry-After': '60',
+      'Cache-Control': 'no-store',
+    }
+  );
+}
+
+function renderLlmsTxt(): string {
+  return [
+    '# Edge Pulse - Agent Runbook',
+    '',
+    'Lightweight VPS & HTTP endpoint telemetry monitor running on Cloudflare Workers + D1 or Turso/Node 22.',
+    '',
+    '## Public Endpoints & Agent Installers',
+    '- GET /api/v1/health',
+    '- GET /api/v1/snapshot',
+    '- GET /agent/install.sh (POSIX agent bootstrapper)',
+    '- GET /agent/install.ps1 (Windows PowerShell installer)',
+    '- GET /agent/edge-pulse-agent.sh',
+    '',
+    '## Zero-Secret Operator & Node Token Handoff',
+    'Never paste ADMIN_PASSWORD, NODE_TOKEN, or CRON_SECRET into an AI chat or prompt.',
+    'Have the human operator store the secret silently in a local mode-0600 file:',
+    '',
+    '```bash',
+    '(umask 077 && read -rs T && printf \'%s\' "$T" > "$HOME/.edge-pulse-token" && unset T)',
+    '```',
+    '',
+    'Use the stored secret directly from the shell without printing it:',
+    '',
+    '```bash',
+    'curl -sS -H "Authorization: Bearer $(cat "$HOME/.edge-pulse-token")" https://edge-pulse.ridloabelian.workers.dev/api/v1/cron/tick',
+    '```',
+    '',
+    'Delete the token file immediately after use:',
+    '',
+    '```bash',
+    'rm -f "$HOME/.edge-pulse-token"',
+    '```',
+  ].join('\n');
+}
+
 export interface CreateAppOptions {
   storage: StorageAdapter;
   env: EdgePulseEnv;
@@ -138,6 +199,18 @@ export function createApp(options: CreateAppOptions) {
       });
     }
 
+    if (path === '/llms.txt' && (method === 'GET' || method === 'HEAD')) {
+      const headers = {
+        'Content-Type': 'text/plain; charset=utf-8',
+        'Cache-Control': 'public, max-age=300',
+        'X-Content-Type-Options': 'nosniff',
+      };
+      if (method === 'HEAD') {
+        return new Response(null, { status: 200, headers });
+      }
+      return new Response(renderLlmsTxt(), { status: 200, headers });
+    }
+
     await ensureInit();
 
     if (path === '/' && method === 'GET') {
@@ -174,6 +247,8 @@ export function createApp(options: CreateAppOptions) {
     }
 
     if (path === '/api/v1/snapshot' && method === 'GET') {
+      const limited = await checkRateLimit(env.READ_LIMIT, getClientIpKey(request, 'snapshot'));
+      if (limited) return limited;
       const isAdmin = await verifyAdminRequest(request, storage, env);
       const snapshot = await getDashboardSnapshot(storage, env, { isAdmin });
       if (snapshot.unauthorized) {
@@ -261,10 +336,17 @@ export function createApp(options: CreateAppOptions) {
     }
 
     if (path === '/api/v1/ingest' && method === 'POST') {
+      const preAuthLimited = await checkRateLimit(
+        env.INGEST_LIMIT,
+        getClientIpKey(request, 'ingest')
+      );
+      if (preAuthLimited) return preAuthLimited;
       const node = await verifyNodeAuth(request, storage);
       if (!node) {
         return json({ error: 'Unauthorized node token' }, 401, { 'Cache-Control': 'no-store' });
       }
+      const nodeLimited = await checkRateLimit(env.INGEST_LIMIT, `ingest-node:${node.id}`);
+      if (nodeLimited) return nodeLimited;
 
       let payload: IngestPayload;
       try {
@@ -337,6 +419,8 @@ export function createApp(options: CreateAppOptions) {
     }
 
     if (path === '/api/v1/auth/login' && method === 'POST') {
+      const limited = await checkRateLimit(env.AUTH_LIMIT, getClientIpKey(request, 'auth'));
+      if (limited) return limited;
       let body: { password?: string };
       try {
         body = await readBoundedJson<{ password?: string }>(request, 16 * 1024);

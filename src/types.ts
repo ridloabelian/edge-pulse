@@ -1,5 +1,9 @@
 import type { D1DatabaseLike } from './storage/d1.ts';
 
+export interface RateLimitBindingLike {
+  limit(options: { key: string; delta?: number }): Promise<{ success: boolean }>;
+}
+
 export interface EdgePulseEnv {
   DB?: D1DatabaseLike;
   TURSO_DATABASE_URL?: string;
@@ -17,6 +21,9 @@ export interface EdgePulseEnv {
   RAM_ALERT_THRESHOLD?: string;
   DISK_ALERT_THRESHOLD?: string;
   ALERT_SUSTAIN_SAMPLES?: string;
+  AUTH_LIMIT?: RateLimitBindingLike;
+  INGEST_LIMIT?: RateLimitBindingLike;
+  READ_LIMIT?: RateLimitBindingLike;
 }
 
 export type ResourceAlertMetric = 'cpu' | 'ram' | 'disk';
