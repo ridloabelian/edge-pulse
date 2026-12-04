@@ -1,0 +1,11 @@
+# Exclude heavy generated/dependency artifacts from Antigravity context scans
+node_modules/
+dist/
+build/
+.next/
+.astro/
+.wrangler/
+.cache/
+coverage/
+*.log
+.DS_Store
