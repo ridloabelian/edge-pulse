@@ -276,3 +276,38 @@ export interface MonitorHistoryPoint {
   status_code?: number | null;
   error?: string;
 }
+
+export type AlertEventType =
+  | 'offline'
+  | 'recovery'
+  | 'resource_high'
+  | 'resource_recovery'
+  | 'monitor_down'
+  | 'monitor_recovery';
+
+export type AlertTargetKind = 'node' | 'monitor' | 'system';
+export type AlertSeverity = 'critical' | 'warning' | 'ok' | 'info';
+
+export interface AlertEventRecord {
+  id: string;
+  ts: number;
+  event_type: string;
+  target_kind: AlertTargetKind;
+  target_id: string;
+  target_name: string;
+  severity: AlertSeverity;
+  message: string;
+  is_public: number;
+}
+
+export interface PublicAlertEventView {
+  id: string;
+  ts: number;
+  event_type: string;
+  target_kind: AlertTargetKind;
+  target_id: string;
+  target_name: string;
+  severity: AlertSeverity;
+  message: string;
+  is_public: boolean;
+}
