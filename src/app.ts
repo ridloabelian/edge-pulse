@@ -22,7 +22,7 @@ import {
   notifyNodeRecovered,
   sendTestAlert,
 } from './services/alerts.ts';
-import { processIngest } from './services/ingest.ts';
+import { parseLatestJson, processIngest } from './services/ingest.ts';
 import {
   checkSingleMonitor,
   createMonitor,
@@ -56,6 +56,7 @@ import type {
   NodeRecord,
   RateLimitBindingLike,
 } from './types.ts';
+import { renderStatusBadgeSvg } from './ui/badges.ts';
 import { renderDashboardHtml } from './ui/dashboard.ts';
 
 export function resolveStorageFromEnv(env: EdgePulseEnv): StorageAdapter {
@@ -91,6 +92,173 @@ function text(body: string, status = 200, contentType = 'text/plain; charset=utf
       'Cache-Control': 'no-store',
     },
   });
+}
+
+function svgResponse(
+  svg: string,
+  status = 200,
+  cacheControl = 'public, s-maxage=15, stale-while-revalidate=30'
+): Response {
+  return new Response(svg, {
+    status,
+    headers: {
+      'Content-Type': 'image/svg+xml; charset=utf-8',
+      'X-Content-Type-Options': 'nosniff',
+      'Cache-Control': cacheControl,
+    },
+  });
+}
+
+async function handleBadgeRequest(
+  path: string,
+  url: URL,
+  request: Request,
+  storage: StorageAdapter,
+  env: EdgePulseEnv
+): Promise<Response | null> {
+  const isFleet = path === '/api/v1/badges/fleet.svg';
+  const nodeMatch = /^\/api\/v1\/badges\/node\/([^/]+)\.svg$/.exec(path);
+  const monMatch = /^\/api\/v1\/badges\/monitor\/([^/]+)\.svg$/.exec(path);
+  if (!isFleet && !nodeMatch && !monMatch) {
+    return null;
+  }
+
+  const rawLabel = url.searchParams.get('label')?.trim().slice(0, 32) ?? '';
+
+  if (nodeMatch) {
+    const nodeId = decodeURIComponent(nodeMatch[1] ?? '');
+    if (!isValidNodeId(nodeId)) {
+      return json({ error: 'Invalid node ID' }, 400);
+    }
+    const limited = await checkRateLimit(env.READ_LIMIT, getClientIpKey(request, 'badge'));
+    if (limited) return limited;
+
+    const isAdmin = await verifyAdminRequest(request, storage, env);
+    const settings = await getSiteSettings(storage, env);
+    if (!isAdmin && !settings.public_dashboard) {
+      return svgResponse(
+        renderStatusBadgeSvg(rawLabel || 'node', 'private', '#64748b'),
+        401,
+        'private, no-store'
+      );
+    }
+
+    const node = await storage.queryOne<NodeRecord>(`SELECT * FROM nodes WHERE id = ?`, [nodeId]);
+    if (!node || (!isAdmin && node.is_public !== 1)) {
+      return svgResponse(
+        renderStatusBadgeSvg(rawLabel || nodeId, 'not found', '#64748b'),
+        404,
+        'no-store'
+      );
+    }
+
+    const firing = await storage.query<{ metric: string }>(
+      `SELECT metric FROM node_alert_states WHERE node_id = ? AND state = 'firing'`,
+      [nodeId]
+    );
+    const now = Date.now();
+    const online =
+      node.last_seen_at > 0 && now - node.last_seen_at <= settings.offline_threshold_s * 1000;
+    const label = rawLabel || node.name.slice(0, 32) || node.id;
+    let value = 'pending';
+    let color = '#f59e0b';
+    if (online) {
+      const latest = parseLatestJson(node.latest_json);
+      const cpu = Math.round(latest.cpu * 10) / 10;
+      value = `online · ${cpu}%`;
+      color = firing.length > 0 ? '#f59e0b' : '#22c55e';
+    } else if (node.last_seen_at > 0) {
+      value = 'offline';
+      color = '#ef4444';
+    }
+    const cache = isAdmin
+      ? 'private, no-store'
+      : 'public, s-maxage=15, stale-while-revalidate=30';
+    return svgResponse(renderStatusBadgeSvg(label, value, color), 200, cache);
+  }
+
+  if (monMatch) {
+    const monitorId = decodeURIComponent(monMatch[1] ?? '');
+    if (!isValidNodeId(monitorId)) {
+      return json({ error: 'Invalid monitor ID' }, 400);
+    }
+    const limited = await checkRateLimit(env.READ_LIMIT, getClientIpKey(request, 'badge'));
+    if (limited) return limited;
+
+    const isAdmin = await verifyAdminRequest(request, storage, env);
+    const settings = await getSiteSettings(storage, env);
+    if (!isAdmin && !settings.public_dashboard) {
+      return svgResponse(
+        renderStatusBadgeSvg(rawLabel || 'monitor', 'private', '#64748b'),
+        401,
+        'private, no-store'
+      );
+    }
+
+    const monitor = await storage.queryOne<MonitorRecord & Record<string, unknown>>(
+      `SELECT * FROM monitors WHERE id = ?`,
+      [monitorId]
+    );
+    if (!monitor || (!isAdmin && monitor.is_public !== 1)) {
+      return svgResponse(
+        renderStatusBadgeSvg(rawLabel || monitorId, 'not found', '#64748b'),
+        404,
+        'no-store'
+      );
+    }
+
+    const view = toMonitorView(monitor, isAdmin);
+    const label = rawLabel || view.name.slice(0, 32) || view.id;
+    let value = 'pending';
+    let color = '#f59e0b';
+    if (view.status === 'up') {
+      if (view.uptime_recent_pct !== null) {
+        value = `up · ${view.uptime_recent_pct}%`;
+      } else if (view.last_latency_ms !== null) {
+        value = `up · ${view.last_latency_ms}ms`;
+      } else {
+        value = 'up';
+      }
+      color = '#22c55e';
+    } else if (view.status === 'down') {
+      value = 'down';
+      color = '#ef4444';
+    }
+    const cache = isAdmin
+      ? 'private, no-store'
+      : 'public, s-maxage=15, stale-while-revalidate=30';
+    return svgResponse(renderStatusBadgeSvg(label, value, color), 200, cache);
+  }
+
+  const limited = await checkRateLimit(env.READ_LIMIT, getClientIpKey(request, 'badge'));
+  if (limited) return limited;
+
+  const isAdmin = await verifyAdminRequest(request, storage, env);
+  const snap = await getDashboardSnapshot(storage, env, { isAdmin });
+  const label = rawLabel || 'edge-pulse';
+  if (snap.unauthorized) {
+    return svgResponse(renderStatusBadgeSvg(label, 'private', '#64748b'), 401, 'private, no-store');
+  }
+
+  const { summary, monitor_summary: monSum } = snap.data;
+  const totalTargets = summary.total + monSum.total;
+  const upTargets = summary.online + monSum.up;
+  let value = 'no targets';
+  let color = '#64748b';
+  if (totalTargets > 0) {
+    if (summary.total > 0 && monSum.total > 0) {
+      value = `${summary.online}/${summary.total} nodes · ${monSum.up}/${monSum.total} up`;
+    } else if (summary.total > 0) {
+      value = `${summary.online}/${summary.total} online`;
+    } else {
+      value = `${monSum.up}/${monSum.total} up`;
+    }
+    color = upTargets === totalTargets ? '#22c55e' : upTargets === 0 ? '#ef4444' : '#f59e0b';
+  }
+  const cache = isAdmin
+    ? 'private, no-store'
+    : 'public, s-maxage=15, stale-while-revalidate=30';
+  return svgResponse(renderStatusBadgeSvg(label, value, color), 200, cache);
 }
 
 function scheduleBackground(
@@ -312,6 +480,11 @@ export function createApp(options: CreateAppOptions) {
         ? 'private, no-store'
         : 'public, s-maxage=5, stale-while-revalidate=15';
       return json({ incidents: res.incidents }, 200, { 'Cache-Control': cacheControl });
+    }
+
+    if (path.startsWith('/api/v1/badges/') && method === 'GET') {
+      const badgeRes = await handleBadgeRequest(path, url, request, storage, env);
+      if (badgeRes) return badgeRes;
     }
 
     const historyMatch = /^\/api\/v1\/nodes\/([^/]+)\/history$/.exec(path);
