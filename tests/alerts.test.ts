@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createApp } from '../src/app.ts';
-import { evaluateOfflineNodes } from '../src/services/alerts.ts';
+import { evaluateOfflineNodes, sendAlertNotification } from '../src/services/alerts.ts';
 import { processIngest } from '../src/services/ingest.ts';
-import { createNode } from '../src/services/nodes.ts';
+import { createNode, getSiteSettings } from '../src/services/nodes.ts';
 import { NodeSqliteStorageAdapter } from '../src/storage/node-sqlite.ts';
 import type { EdgePulseEnv } from '../src/types.ts';
 
@@ -84,6 +84,107 @@ test('alerts trigger offline notification once, throttle piggyback checks, and n
     })
   );
   assert.equal(authCron.status, 200);
+
+  storage.close();
+});
+
+test('alert_webhook_url enforces SSRF validation on settings save and blocks redirects on dispatch', async () => {
+  const storage = new NodeSqliteStorageAdapter(':memory:');
+  await storage.init();
+
+  const env: EdgePulseEnv = { ADMIN_PASSWORD: 'webhook-admin-pass', PUBLIC_DASHBOARD: 'true' };
+  const app = createApp({ storage, env });
+
+  const loginRes = await app(
+    new Request('https://edge.example.com/api/v1/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: 'webhook-admin-pass' }),
+    })
+  );
+  assert.equal(loginRes.status, 200);
+  const cookie = (loginRes.headers.get('Set-Cookie') ?? '').split(';')[0] ?? '';
+
+  const badUrls = [
+    'http://127.0.0.1:8080/hook',
+    'http://169.254.169.254/latest/meta-data/',
+    'http://[::1]/hook',
+    'ftp://hooks.example.com',
+  ];
+  for (const badUrl of badUrls) {
+    const res = await app(
+      new Request('https://edge.example.com/api/v1/admin/settings', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', Cookie: cookie },
+        body: JSON.stringify({ alert_webhook_url: badUrl }),
+      })
+    );
+    assert.equal(res.status, 400, `Expected 400 for ${badUrl}`);
+  }
+
+  const okSet = await app(
+    new Request('https://edge.example.com/api/v1/admin/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({ alert_webhook_url: 'https://hooks.example.com/ok' }),
+    })
+  );
+  assert.equal(okSet.status, 200);
+  const okBody = (await okSet.json()) as { alert_webhook_url: string };
+  assert.equal(okBody.alert_webhook_url, 'https://hooks.example.com/ok');
+
+  const clearSet = await app(
+    new Request('https://edge.example.com/api/v1/admin/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({ alert_webhook_url: '' }),
+    })
+  );
+  assert.equal(clearSet.status, 200);
+  const clearBody = (await clearSet.json()) as { alert_webhook_url: string };
+  assert.equal(clearBody.alert_webhook_url, '');
+
+  let fetchCalls = 0;
+  const blockedFetch: typeof fetch = async () => {
+    fetchCalls += 1;
+    return new Response('ok', { status: 200 });
+  };
+  const freshStorage = new NodeSqliteStorageAdapter(':memory:');
+  await freshStorage.init();
+  const blockedSettings = await getSiteSettings(freshStorage, {
+    ...env,
+    ALERT_WEBHOOK_URL: 'http://127.0.0.1:9999/internal',
+  });
+  const blockedRes = await sendAlertNotification(
+    blockedSettings,
+    { type: 'test', ts: Date.now(), text: 'test' },
+    blockedFetch
+  );
+  freshStorage.close();
+  assert.equal(fetchCalls, 0);
+  assert.equal(blockedRes.sent.length, 0);
+  assert.ok(blockedRes.errors.some((e) => e.startsWith('webhook:blocked')));
+
+  const redirectCalls: RequestRedirect[] = [];
+  const redirectFetch: typeof fetch = async (_input, init) => {
+    redirectCalls.push(init?.redirect ?? 'follow');
+    return new Response(null, { status: 302, headers: { Location: 'http://127.0.0.1/' } });
+  };
+  const validStorage = new NodeSqliteStorageAdapter(':memory:');
+  await validStorage.init();
+  const validSettings = await getSiteSettings(validStorage, {
+    ...env,
+    ALERT_WEBHOOK_URL: 'https://hooks.example.com/ok',
+  });
+  const redirectRes = await sendAlertNotification(
+    validSettings,
+    { type: 'test', ts: Date.now(), text: 'test' },
+    redirectFetch
+  );
+  validStorage.close();
+  assert.deepEqual(redirectCalls, ['manual']);
+  assert.equal(redirectRes.sent.length, 0);
+  assert.ok(redirectRes.errors.includes('webhook:redirect-302'));
 
   storage.close();
 });

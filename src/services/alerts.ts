@@ -1,3 +1,4 @@
+import { validateMonitorUrl } from '../security/ssrf.ts';
 import type { SqlStatement, StorageAdapter } from '../storage/types.ts';
 import type {
   EdgePulseEnv,
@@ -68,27 +69,36 @@ export async function sendAlertNotification(
   }
 
   if (settings.alert_webhook_url) {
-    try {
-      const payload: Record<string, unknown> = {
-        event: event.type,
-        timestamp: event.ts,
-        text: event.text,
-      };
-      if (event.node) payload.node = event.node;
-      if (event.monitor) payload.monitor = event.monitor;
-      if (event.metric) payload.metric = event.metric;
-      const res = await fetchFn(settings.alert_webhook_url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
-      if (!res.ok) {
-        errors.push(`webhook:${res.status}`);
-      } else {
-        sent.push('webhook');
+    const webhookCheck = validateMonitorUrl(settings.alert_webhook_url);
+    if (!webhookCheck.ok) {
+      errors.push(`webhook:blocked (${webhookCheck.error})`);
+    } else {
+      try {
+        const payload: Record<string, unknown> = {
+          event: event.type,
+          timestamp: event.ts,
+          text: event.text,
+        };
+        if (event.node) payload.node = event.node;
+        if (event.monitor) payload.monitor = event.monitor;
+        if (event.metric) payload.metric = event.metric;
+        const res = await fetchFn(webhookCheck.url, {
+          method: 'POST',
+          redirect: 'manual',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        await res.body?.cancel().catch(() => {});
+        if (res.status >= 300 && res.status < 400) {
+          errors.push(`webhook:redirect-${res.status}`);
+        } else if (!res.ok) {
+          errors.push(`webhook:${res.status}`);
+        } else {
+          sent.push('webhook');
+        }
+      } catch (err) {
+        errors.push(`webhook:${err instanceof Error ? err.message : String(err)}`);
       }
-    } catch (err) {
-      errors.push(`webhook:${err instanceof Error ? err.message : String(err)}`);
     }
   }
 

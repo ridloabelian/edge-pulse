@@ -1,4 +1,5 @@
 import { generateNodeToken, isValidNodeId, sha256Hex, slugifyNodeId } from '../security/crypto.ts';
+import { assertSafeMonitorUrl } from '../security/ssrf.ts';
 import type { StorageAdapter } from '../storage/types.ts';
 import type {
   EdgePulseEnv,
@@ -97,7 +98,8 @@ export async function saveSiteSettings(
     entries.push(['telegram_chat_id', String(patch.telegram_chat_id).trim()]);
   }
   if (patch.alert_webhook_url !== undefined) {
-    entries.push(['alert_webhook_url', String(patch.alert_webhook_url).trim()]);
+    const rawWebhook = String(patch.alert_webhook_url).trim();
+    entries.push(['alert_webhook_url', rawWebhook ? assertSafeMonitorUrl(rawWebhook) : '']);
   }
   if (patch.cpu_alert_threshold !== undefined) {
     const val = clampPctVal(patch.cpu_alert_threshold);

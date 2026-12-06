@@ -681,29 +681,37 @@ export function createApp(options: CreateAppOptions) {
         } catch {
           return json({ error: 'Invalid JSON' }, 400);
         }
-        await saveSiteSettings(storage, {
-          site_title: typeof body.site_title === 'string' ? body.site_title : undefined,
-          public_dashboard:
-            typeof body.public_dashboard === 'boolean' ? body.public_dashboard : undefined,
-          offline_threshold_s:
-            body.offline_threshold_s !== undefined ? Number(body.offline_threshold_s) : undefined,
-          telegram_bot_token:
-            typeof body.telegram_bot_token === 'string' ? body.telegram_bot_token : undefined,
-          telegram_chat_id:
-            typeof body.telegram_chat_id === 'string' ? body.telegram_chat_id : undefined,
-          alert_webhook_url:
-            typeof body.alert_webhook_url === 'string' ? body.alert_webhook_url : undefined,
-          cpu_alert_threshold:
-            body.cpu_alert_threshold !== undefined ? Number(body.cpu_alert_threshold) : undefined,
-          ram_alert_threshold:
-            body.ram_alert_threshold !== undefined ? Number(body.ram_alert_threshold) : undefined,
-          disk_alert_threshold:
-            body.disk_alert_threshold !== undefined ? Number(body.disk_alert_threshold) : undefined,
-          alert_sustain_samples:
-            body.alert_sustain_samples !== undefined
-              ? Number(body.alert_sustain_samples)
-              : undefined,
-        });
+        try {
+          await saveSiteSettings(storage, {
+            site_title: typeof body.site_title === 'string' ? body.site_title : undefined,
+            public_dashboard:
+              typeof body.public_dashboard === 'boolean' ? body.public_dashboard : undefined,
+            offline_threshold_s:
+              body.offline_threshold_s !== undefined ? Number(body.offline_threshold_s) : undefined,
+            telegram_bot_token:
+              typeof body.telegram_bot_token === 'string' ? body.telegram_bot_token : undefined,
+            telegram_chat_id:
+              typeof body.telegram_chat_id === 'string' ? body.telegram_chat_id : undefined,
+            alert_webhook_url:
+              typeof body.alert_webhook_url === 'string' ? body.alert_webhook_url : undefined,
+            cpu_alert_threshold:
+              body.cpu_alert_threshold !== undefined ? Number(body.cpu_alert_threshold) : undefined,
+            ram_alert_threshold:
+              body.ram_alert_threshold !== undefined ? Number(body.ram_alert_threshold) : undefined,
+            disk_alert_threshold:
+              body.disk_alert_threshold !== undefined ? Number(body.disk_alert_threshold) : undefined,
+            alert_sustain_samples:
+              body.alert_sustain_samples !== undefined
+                ? Number(body.alert_sustain_samples)
+                : undefined,
+          });
+        } catch (err) {
+          return json(
+            { error: err instanceof Error ? err.message : 'Failed to save settings' },
+            400,
+            { 'Cache-Control': 'private, no-store' }
+          );
+        }
         const settings = await getSiteSettings(storage, env);
         return json(settings, 200, { 'Cache-Control': 'private, no-store' });
       }
