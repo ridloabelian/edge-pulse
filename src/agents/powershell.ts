@@ -1,43 +1,6 @@
 const SAFE_ORIGIN_RE = /^https?:\/\/(?:\[[0-9a-fA-F:]+\]|[a-zA-Z0-9.-]+)(?::\d{1,5})?$/;
 
-export function renderPowerShellInstallScript(origin: string): string {
-  const baseUrl = origin.replace(/\/+$/, '');
-  if (!SAFE_ORIGIN_RE.test(baseUrl)) {
-    throw new Error('Invalid origin for PowerShell install script');
-  }
-  return `param(
-  [string]$Url = "${baseUrl}",
-  [string]$Token = "",
-  [int]$Interval = 60,
-  [string]$Targets = "",
-  [switch]$Once,
-  [switch]$Uninstall
-)
-
-$ErrorActionPreference = "Stop"
-$InstallDir = Join-Path $env:LOCALAPPDATA "edge-pulse"
-$AgentPath = Join-Path $InstallDir "agent.ps1"
-$TaskName = "EdgePulseAgent"
-
-if ($Uninstall) {
-  if (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue) {
-    Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
-    Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false
-  }
-  if (Test-Path $InstallDir) {
-    Remove-Item -Recurse -Force $InstallDir
-  }
-  Write-Host "edge-pulse PowerShell agent uninstalled."
-  exit 0
-}
-
-if (-not $Token) {
-  throw "Parameter -Token is required."
-}
-
-$Url = $Url.TrimEnd('/')
-
-function Send-EdgePulseMetrics {
+const COLLECTOR_FN = `function Send-EdgePulseMetrics {
   param([string]$Endpoint, [string]$BearerToken, [int]$ReportInterval, [string]$ProbeTargets)
 
   $os = Get-CimInstance Win32_OperatingSystem
@@ -100,29 +63,91 @@ function Send-EdgePulseMetrics {
   } | ConvertTo-Json -Depth 4 -Compress
 
   $headers = @{ Authorization = "Bearer $BearerToken" }
-  Invoke-RestMethod -Method Post -Uri "$Endpoint/api/v1/ingest" -Headers $headers -ContentType "application/json" -Body $payload -TimeoutSec 15 | Out-Null
+  return Invoke-RestMethod -Method Post -Uri "$Endpoint/api/v1/ingest" -Headers $headers -ContentType "application/json" -Body $payload -TimeoutSec 15
+}`;
+
+export function renderPowerShellInstallScript(origin: string): string {
+  const baseUrl = origin.replace(/\/+$/, '');
+  if (!SAFE_ORIGIN_RE.test(baseUrl)) {
+    throw new Error('Invalid origin for PowerShell install script');
+  }
+  return `param(
+  [string]$Url = "${baseUrl}",
+  [string]$Token = "",
+  [int]$Interval = 60,
+  [string]$Targets = "",
+  [switch]$Once,
+  [switch]$Uninstall
+)
+
+$ErrorActionPreference = "Stop"
+$InstallDir = Join-Path $env:LOCALAPPDATA "edge-pulse"
+$AgentPath = Join-Path $InstallDir "agent.ps1"
+$ConfigPath = Join-Path $InstallDir "config.json"
+$TaskName = "EdgePulseAgent"
+
+if ($Uninstall) {
+  if (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue) {
+    Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+    Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false
+  }
+  if (Test-Path $InstallDir) {
+    Remove-Item -Recurse -Force $InstallDir
+  }
+  Write-Host "edge-pulse PowerShell agent uninstalled."
+  exit 0
 }
 
+if (-not $Token) {
+  throw "Parameter -Token is required."
+}
+
+$Url = $Url.TrimEnd('/')
+
+${COLLECTOR_FN}
+
 if ($Once) {
-  Send-EdgePulseMetrics -Endpoint $Url -BearerToken $Token -ReportInterval $Interval -ProbeTargets $Targets
+  $null = Send-EdgePulseMetrics -Endpoint $Url -BearerToken $Token -ReportInterval $Interval -ProbeTargets $Targets
   exit 0
 }
 
 New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
-\$safeUrl = $Url.Replace("'", "''")
-\$safeToken = $Token.Replace("'", "''")
-\$safeTargets = $Targets.Replace("'", "''")
-Set-Content -Path $AgentPath -Value @"
-\`$ErrorActionPreference = 'SilentlyContinue'
-while (\`$true) {
-  try {
-    & ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing -Uri '$safeUrl/agent/install.ps1').Content)) -Url '$safeUrl' -Token '$safeToken' -Interval $Interval -Targets '$safeTargets' -Once
-  } catch {}
-  Start-Sleep -Seconds $([math]::Max(5, $Interval - 1))
-}
-"@ -Encoding UTF8
+@{
+  url = $Url
+  token = $Token
+  interval = [math]::Max(10, $Interval)
+  targets = $Targets
+} | ConvertTo-Json -Compress | Set-Content -Path $ConfigPath -Encoding UTF8
 
-$action = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \`"$AgentPath\`""
+$AgentScript = @'
+$ErrorActionPreference = 'SilentlyContinue'
+$ConfigPath = Join-Path $PSScriptRoot 'config.json'
+$cfg = Get-Content -Path $ConfigPath -Raw | ConvertFrom-Json
+$epUrl = ([string]$cfg.url).TrimEnd('/')
+$epToken = [string]$cfg.token
+$epInterval = if ([int]$cfg.interval -ge 10) { [int]$cfg.interval } else { 60 }
+$epTargets = [string]$cfg.targets
+
+${COLLECTOR_FN}
+
+while ($true) {
+  try {
+    $ack = Send-EdgePulseMetrics -Endpoint $epUrl -BearerToken $epToken -ReportInterval $epInterval -ProbeTargets $epTargets
+    if ($ack) {
+      if ($ack.report_interval_s -and [int]$ack.report_interval_s -ge 10) {
+        $epInterval = [int]$ack.report_interval_s
+      }
+      if ($null -ne $ack.ping_targets -and [string]$ack.ping_targets) {
+        $epTargets = [string]$ack.ping_targets
+      }
+    }
+  } catch {}
+  Start-Sleep -Seconds ([math]::Max(5, $epInterval - 1))
+}
+'@
+Set-Content -Path $AgentPath -Value $AgentScript -Encoding UTF8
+
+$action = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \\"$AgentPath\\""
 $trigger = New-ScheduledTaskTrigger -AtLogOn
 Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Force | Out-Null
 Start-ScheduledTask -TaskName $TaskName
