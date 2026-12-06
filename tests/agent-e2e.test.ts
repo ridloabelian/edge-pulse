@@ -94,6 +94,9 @@ test('POSIX agent/installer pass sh -n and real agents (--once) report live Linu
       fetch(`${origin}/agent/install.ps1`).then((r) => r.text()),
     ]);
     assert.ok(ps1.includes('/api/v1/ingest'));
+    assert.ok(agentSh.includes('curl -fsS -m 12 -K -'));
+    assert.ok(agentSh.includes('ping_targets'));
+    assert.ok(probeMjs.includes('ping_targets'));
     assert.ok(installSh.includes('--iface "\\$EP_IFACE" --targets "\\$EP_TARGETS"'));
     assert.ok(installSh.includes("nohup /bin/sh -c '. \"$1\" && exec \"$2\"' _ \"$ENV_FILE\" \"$BIN_PATH\""));
 

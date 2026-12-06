@@ -46,11 +46,11 @@ http_post() {
   endpoint="\$1"
   body="\$2"
   if command -v curl >/dev/null 2>&1; then
-    curl -fsS -m 12 -X POST \\
-      -H "Content-Type: application/json" \\
-      -H "Authorization: Bearer \${TOKEN}" \\
-      -d "\$body" \\
-      "\$endpoint"
+    printf 'header = "Authorization: Bearer %s"\\n' "\${TOKEN}" | \\
+      curl -fsS -m 12 -K - -X POST \\
+        -H "Content-Type: application/json" \\
+        -d "\$body" \\
+        "\$endpoint"
   elif command -v wget >/dev/null 2>&1; then
     wget -qO- -T 12 \\
       --header="Content-Type: application/json" \\
@@ -260,6 +260,10 @@ collect_and_send() {
     srv_interval=\$(printf '%s' "\$resp" | sed -n 's/.*"report_interval_s":\\([0-9][0-9]*\\).*/\\1/p')
     if [ -n "\$srv_interval" ] && [ "\$srv_interval" -ge 10 ] 2>/dev/null; then
       INTERVAL="\$srv_interval"
+    fi
+    srv_targets=\$(printf '%s' "\$resp" | sed -n 's/.*"ping_targets":"\\([^"]*\\)".*/\\1/p')
+    if [ -n "\$srv_targets" ]; then
+      TARGETS="\$srv_targets"
     fi
   fi
 }

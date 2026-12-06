@@ -23,7 +23,7 @@ function getArg(name, fallback = '') {
 const url = (getArg('url', process.env.EP_URL || '${baseUrl}')).replace(/\\/+$/, '');
 const token = getArg('token', process.env.EP_TOKEN || '');
 let interval = Number(getArg('interval', process.env.EP_INTERVAL || '60')) || 60;
-const targetsRaw = getArg('targets', process.env.EP_TARGETS || '');
+let targetsRaw = getArg('targets', process.env.EP_TARGETS || '');
 const once = args.includes('--once');
 
 if (!url || !token) {
@@ -152,13 +152,21 @@ async function runOnce() {
     if (ack && typeof ack.report_interval_s === 'number' && ack.report_interval_s >= 10) {
       interval = ack.report_interval_s;
     }
+    if (ack && typeof ack.ping_targets === 'string' && ack.ping_targets.trim().length > 0) {
+      targetsRaw = ack.ping_targets.trim();
+    }
   } else {
     throw new Error('Ingest HTTP ' + res.status);
   }
 }
 
 do {
-  await runOnce();
+  try {
+    await runOnce();
+  } catch (err) {
+    if (once) throw err;
+    console.error('[edge-pulse]', err instanceof Error ? err.message : String(err));
+  }
   if (once) break;
   await new Promise((r) => setTimeout(r, Math.max(5000, (interval - 1) * 1000)));
 } while (true);
