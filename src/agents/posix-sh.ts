@@ -8,7 +8,7 @@ INTERVAL="\${EP_INTERVAL:-60}"
 IFACE="\${EP_IFACE:-}"
 TARGETS="\${EP_TARGETS:-}"
 ONCE=0
-AGENT_VERSION="ep-sh/0.1.0"
+AGENT_VERSION="ep-sh/0.3.0"
 
 while [ \$# -gt 0 ]; do
   case "\$1" in

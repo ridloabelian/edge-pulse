@@ -58,7 +58,7 @@ const COLLECTOR_FN = `function Send-EdgePulseMetrics {
     kernel = $os.Version
     cpu_model = $cpuInfo.Name.Trim()
     cpu_cores = [int]$cpuInfo.NumberOfLogicalProcessors
-    agent_version = "ep-ps/0.1.0"
+    agent_version = "ep-ps/0.3.0"
     probes = $probes
   } | ConvertTo-Json -Depth 4 -Compress
 

@@ -135,7 +135,7 @@ async function runOnce() {
     kernel: os.release(),
     cpu_model: cpus[0]?.model?.trim() || '',
     cpu_cores: cpus.length,
-    agent_version: 'ep-node/0.1.0',
+    agent_version: 'ep-node/0.3.0',
     probes,
   };
 

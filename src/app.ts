@@ -305,6 +305,8 @@ function renderLlmsTxt(): string {
     '## Public Endpoints & Agent Installers',
     '- GET /api/v1/health',
     '- GET /api/v1/snapshot',
+    '- GET /api/v1/incidents',
+    '- GET /api/v1/badges/{fleet,node/:id,monitor/:id}.svg',
     '- GET /agent/install.sh (POSIX agent bootstrapper)',
     '- GET /agent/install.ps1 (Windows PowerShell installer)',
     '- GET /agent/edge-pulse-agent.sh',
@@ -363,7 +365,7 @@ export function createApp(options: CreateAppOptions) {
     if (path === '/api/v1/health' && method === 'GET') {
       return json({
         ok: true,
-        version: '0.2.0',
+        version: '0.3.0',
         runtime,
         storage: storage.kind,
       });

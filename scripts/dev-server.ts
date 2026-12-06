@@ -140,7 +140,7 @@ async function seedDemoData(storage: NodeSqliteStorageAdapter): Promise<void> {
           kernel: spec.kernel,
           cpu_model: spec.cpu_model,
           cpu_cores: spec.cpu_cores,
-          agent_version: 'ep-sh/0.1.0',
+          agent_version: 'ep-sh/0.3.0',
           probes: [
             { name: 'cf', target: '1.1.1.1', ms: spec.pingMs },
             { name: 'google', target: '8.8.8.8', ms: Math.round((spec.pingMs + 3.4) * 10) / 10 },

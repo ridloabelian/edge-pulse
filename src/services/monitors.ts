@@ -404,7 +404,7 @@ export async function probeHttpMonitor(
         method: effectiveMethod,
         redirect: 'manual',
         signal: controller.signal,
-        headers: { 'User-Agent': 'edge-pulse/0.2 (+https://github.com)' },
+        headers: { 'User-Agent': 'edge-pulse/0.3 (+https://github.com)' },
       });
 
       const location = res.headers.get('location');

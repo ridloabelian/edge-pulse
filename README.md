@@ -9,6 +9,7 @@
   - **No Durable Objects / No WebSocket Duration Burn**: Dashboard polling uses `GET /api/v1/snapshot` with deterministic weak `ETag` (`304 Not Modified`) and `Cache-Control: public, s-maxage=3, stale-while-revalidate=7`, plus automatic pause when the browser tab is hidden.
   - **Normalized Schema + 365-Day Inline Rollups**: Static host metadata is stored once in `nodes`, raw 1-minute samples live 48h in `metrics_raw` (`WITHOUT ROWID`), and hourly `avg` + `max` peaks are aggregated inline via `ON CONFLICT DO UPDATE` into `metrics_hourly` (365d retention) with automatic piggyback pruning.
   - **Agentless HTTP Uptime Monitors + Resource Threshold Alerts (`v0.2.0`)**: Built-in SSRF-guarded `GET`/`HEAD` uptime probes (status + keyword checks, manual redirect validation, 48h raw + 365d hourly uptime/latency rollups) plus sustained CPU/RAM/Disk threshold alerts with 5% hysteresis anti-flap.
+  - **Incident History, SVG Badges & Inline Admin Editing (`v0.3.0`)**: Persistent 90-day `alert_events` incident timeline (`GET /api/v1/incidents`), cacheable SVG status badges (`/api/v1/badges/{fleet,node/:id,monitor/:id}.svg`), SSRF-validated webhook alerts, and inline node/monitor editing & pause/resume from the zero-build UI.
   - **Vercel Hobby Compatible Alerting**: Offline checks and due HTTP monitors piggyback on incoming `POST /api/v1/ingest` reports (throttled to 1 check/min) and also run via `GET|POST /api/v1/cron/tick` or Cloudflare Cron (`src/worker.ts`).
 - **Per-Node Scoped Security**:
   - Every node gets an isolated `ep_<nodeId>_<40-hex>` token stored only as a SHA-256 hash (`token_hash`) and verified in constant time. Compromising one VPS cannot spoof other nodes or mint admin JWTs.
@@ -35,7 +36,7 @@ Open <http://127.0.0.1:8787> (demo admin password: `demo-admin-password`).
 npx wrangler d1 create edge-pulse-db
 # Put the database_id into wrangler.jsonc
 npx wrangler d1 migrations apply edge-pulse-db --remote
-# (Existing v0.1 databases: migrations/0002_monitors_and_alerts.sql adds v0.2 tables cleanly)
+# (Existing v0.1/v0.2 databases: migrations/0002_monitors_and_alerts.sql and 0003_alert_events.sql add tables cleanly)
 npx wrangler secret put ADMIN_PASSWORD
 npx wrangler secret put JWT_SECRET
 npx wrangler deploy
@@ -66,8 +67,11 @@ Deploy `main.ts` as the entrypoint with `TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN`
 | Method & Path | Auth | Purpose |
 | :--- | :--- | :--- |
 | `GET /` | Public | Zero-build dashboard UI |
+| `GET /llms.txt` | Public | Agent runbook and zero-secret shell handoff |
 | `GET /api/v1/health` | Public | Runtime and storage adapter health check |
-| `GET /api/v1/snapshot` | Public (or Admin if private) | Fleet snapshot + HTTP monitors + 20-pt sparklines with `ETag` / `304` |
+| `GET /api/v1/snapshot` | Public (or Admin if private) | Fleet snapshot + HTTP monitors + incidents + 20-pt sparklines with `ETag` / `304` |
+| `GET /api/v1/incidents` | Public (or Admin if private) | Persistent 90-day incident & recovery event log (`?kind=&target_id=&limit=`) |
+| `GET /api/v1/badges/fleet.svg` | Public (or Admin if private) | Dynamic SVG status badge for the fleet (plus `/node/:id.svg` & `/monitor/:id.svg`) |
 | `GET /api/v1/nodes/:id/history?range=24h` | Public (or Admin if private) | `1h`, `6h`, `24h`, `48h` raw / `7d`, `30d`, `90d`, `365d` hourly rollups |
 | `GET /api/v1/monitors/:id/history?range=24h` | Public (or Admin if private) | HTTP monitor latency & uptime % history (`1h`–`365d`) |
 | `POST /api/v1/ingest` | Node Bearer Token | Agent telemetry ingest + threshold alerts + clock calibration |

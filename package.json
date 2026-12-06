@@ -1,6 +1,6 @@
 {
   "name": "edge-pulse",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "100% free-tier multi-edge server monitor for Cloudflare Workers/D1, Vercel Edge, Netlify Edge, Deno Deploy, and Node.js with Turso/libSQL HTTP, zero-build UI, scoped per-node tokens, and inline 365-day rollups.",
   "type": "module",
   "license": "MIT",
