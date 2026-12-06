@@ -12,7 +12,12 @@ import type {
   MonitorStatus,
   PublicMonitorView,
 } from '../types.ts';
-import { dispatchAlertEvents, type AlertDispatchEvent } from './alerts.ts';
+import {
+  ALERT_EVENTS_RETENTION_MS,
+  dispatchAlertEvents,
+  eventToAlertInsertStatement,
+  type AlertDispatchEvent,
+} from './alerts.ts';
 import { getSiteSettings } from './nodes.ts';
 
 export const MONITOR_RAW_RETENTION_MS = 48 * 3_600_000;
@@ -282,26 +287,35 @@ export async function updateMonitor(
       ? Math.round(Number(patch.sort_order))
       : existing.sort_order;
 
-  await storage.execute(
-    `UPDATE monitors SET
-      name = ?, url = ?, method = ?, expected_status = ?, keyword = ?,
-      timeout_ms = ?, interval_s = ?, fail_threshold = ?, is_public = ?, enabled = ?, sort_order = ?
-    WHERE id = ?`,
-    [
-      name,
-      url,
-      method,
-      expectedStatus,
-      keyword,
-      timeoutMs,
-      intervalS,
-      failThreshold,
-      isPublic,
-      enabled,
-      sortOrder,
-      monitorId,
-    ]
-  );
+  const statements: SqlStatement[] = [
+    {
+      sql: `UPDATE monitors SET
+        name = ?, url = ?, method = ?, expected_status = ?, keyword = ?,
+        timeout_ms = ?, interval_s = ?, fail_threshold = ?, is_public = ?, enabled = ?, sort_order = ?
+      WHERE id = ?`,
+      params: [
+        name,
+        url,
+        method,
+        expectedStatus,
+        keyword,
+        timeoutMs,
+        intervalS,
+        failThreshold,
+        isPublic,
+        enabled,
+        sortOrder,
+        monitorId,
+      ],
+    },
+  ];
+  if (patch.is_public !== undefined) {
+    statements.push({
+      sql: `UPDATE alert_events SET is_public = ? WHERE target_kind = 'monitor' AND target_id = ?`,
+      params: [isPublic, monitorId],
+    });
+  }
+  await storage.batch(statements);
 
   return storage.queryOne<MonitorRecord & Record<string, unknown>>(
     `SELECT * FROM monitors WHERE id = ?`,
@@ -318,6 +332,7 @@ export async function deleteMonitor(storage: StorageAdapter, monitorId: string):
   await storage.batch([
     { sql: `DELETE FROM monitor_checks WHERE monitor_id = ?`, params: [monitorId] },
     { sql: `DELETE FROM monitor_hourly WHERE monitor_id = ?`, params: [monitorId] },
+    { sql: `DELETE FROM alert_events WHERE target_kind = 'monitor' AND target_id = ?`, params: [monitorId] },
     { sql: `DELETE FROM monitors WHERE id = ?`, params: [monitorId] },
   ]);
   return true;
@@ -495,6 +510,7 @@ export async function recordMonitorCheck(
     alertEvent = {
       type: 'monitor_down',
       monitor: { id: monitor.id, name: monitor.name, url: monitor.url },
+      is_public: monitor.is_public === 1,
       ts: nowMs,
       text: `[${siteTitle}] MONITOR DOWN: ${monitor.name} (${monitor.url}) — ${detail}`,
     };
@@ -504,6 +520,7 @@ export async function recordMonitorCheck(
     alertEvent = {
       type: 'monitor_recovery',
       monitor: { id: monitor.id, name: monitor.name, url: monitor.url },
+      is_public: monitor.is_public === 1,
       ts: nowMs,
       text: `[${siteTitle}] MONITOR UP: ${monitor.name} (${monitor.url}) recovered${latText}`,
     };
@@ -594,6 +611,16 @@ export async function recordMonitorCheck(
         params: [monitor.id, nowMs - MONITOR_HOURLY_RETENTION_MS],
       }
     );
+  }
+
+  if (alertEvent) {
+    const alertStmt = eventToAlertInsertStatement(alertEvent);
+    if (alertStmt) {
+      statements.push(alertStmt, {
+        sql: `DELETE FROM alert_events WHERE ts < ?`,
+        params: [nowMs - ALERT_EVENTS_RETENTION_MS],
+      });
+    }
   }
 
   await storage.batch(statements);

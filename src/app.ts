@@ -18,6 +18,7 @@ import {
   dispatchAlertEvents,
   evaluateOfflineNodes,
   evaluateResourceThresholds,
+  listAlertEvents,
   notifyNodeRecovered,
   sendTestAlert,
 } from './services/alerts.ts';
@@ -47,6 +48,7 @@ import { D1StorageAdapter } from './storage/d1.ts';
 import { LibSqlHttpStorageAdapter } from './storage/libsql-http.ts';
 import type { StorageAdapter } from './storage/types.ts';
 import type {
+  AlertTargetKind,
   EdgePulseEnv,
   ExecutionContextLike,
   IngestPayload,
@@ -273,6 +275,45 @@ export function createApp(options: CreateAppOptions) {
       });
     }
 
+    if (path === '/api/v1/incidents' && method === 'GET') {
+      const limited = await checkRateLimit(env.READ_LIMIT, getClientIpKey(request, 'incidents'));
+      if (limited) return limited;
+
+      const rawLimit = url.searchParams.get('limit');
+      const limit = rawLimit !== null ? Number(rawLimit) : 25;
+      const rawKind = url.searchParams.get('kind');
+      let targetKind: AlertTargetKind | undefined;
+      if (rawKind !== null && rawKind !== '') {
+        if (rawKind !== 'node' && rawKind !== 'monitor') {
+          return json({ error: 'Invalid incident kind' }, 400);
+        }
+        targetKind = rawKind;
+      }
+      const rawTargetId = url.searchParams.get('target_id');
+      let targetId: string | undefined;
+      if (rawTargetId !== null && rawTargetId !== '') {
+        if (!isValidNodeId(rawTargetId)) {
+          return json({ error: 'Invalid target ID' }, 400);
+        }
+        targetId = rawTargetId;
+      }
+
+      const isAdmin = await verifyAdminRequest(request, storage, env);
+      const res = await listAlertEvents(storage, env, {
+        isAdmin,
+        limit: Number.isFinite(limit) ? limit : 25,
+        targetKind,
+        targetId,
+      });
+      if (res.unauthorized) {
+        return json({ error: 'Unauthorized' }, 401, { 'Cache-Control': 'private, no-store' });
+      }
+      const cacheControl = isAdmin
+        ? 'private, no-store'
+        : 'public, s-maxage=5, stale-while-revalidate=15';
+      return json({ incidents: res.incidents }, 200, { 'Cache-Control': cacheControl });
+    }
+
     const historyMatch = /^\/api\/v1\/nodes\/([^/]+)\/history$/.exec(path);
     if (historyMatch && method === 'GET') {
       const nodeId = decodeURIComponent(historyMatch[1] ?? '');
@@ -377,6 +418,7 @@ export function createApp(options: CreateAppOptions) {
           id: node.id,
           name: node.name,
           region: result.region,
+          is_public: node.is_public,
           ram_total_mb: result.ram_total_mb,
           disk_total_gb: result.disk_total_gb,
         },

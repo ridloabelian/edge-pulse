@@ -1,16 +1,18 @@
 import { generateNodeToken, isValidNodeId, sha256Hex, slugifyNodeId } from '../security/crypto.ts';
 import { assertSafeMonitorUrl } from '../security/ssrf.ts';
-import type { StorageAdapter } from '../storage/types.ts';
+import type { SqlStatement, StorageAdapter } from '../storage/types.ts';
 import type {
   EdgePulseEnv,
   HistoryPoint,
   HistoryRange,
   NodeRecord,
+  PublicAlertEventView,
   PublicMonitorView,
   PublicNodeView,
   ResourceAlertMetric,
   SiteSettingsMap,
 } from '../types.ts';
+import { queryAlertEvents } from './alerts.ts';
 import { parseLatestJson } from './ingest.ts';
 import { listMonitorsForSnapshot } from './monitors.ts';
 
@@ -255,13 +257,22 @@ export async function updateNode(
       ? Math.round(Number(patch.sort_order))
       : existing.sort_order;
 
-  await storage.execute(
-    `UPDATE nodes SET
-      name = ?, group_name = ?, region = ?, tags = ?,
-      is_public = ?, report_interval_s = ?, ping_targets = ?, sort_order = ?
-    WHERE id = ?`,
-    [name, groupName, region, tags, isPublic, reportIntervalS, pingTargets, sortOrder, nodeId]
-  );
+  const statements: SqlStatement[] = [
+    {
+      sql: `UPDATE nodes SET
+        name = ?, group_name = ?, region = ?, tags = ?,
+        is_public = ?, report_interval_s = ?, ping_targets = ?, sort_order = ?
+      WHERE id = ?`,
+      params: [name, groupName, region, tags, isPublic, reportIntervalS, pingTargets, sortOrder, nodeId],
+    },
+  ];
+  if (patch.is_public !== undefined) {
+    statements.push({
+      sql: `UPDATE alert_events SET is_public = ? WHERE target_kind = 'node' AND target_id = ?`,
+      params: [isPublic, nodeId],
+    });
+  }
+  await storage.batch(statements);
 
   return storage.queryOne<NodeRecord>(`SELECT * FROM nodes WHERE id = ?`, [nodeId]);
 }
@@ -289,6 +300,7 @@ export async function deleteNode(storage: StorageAdapter, nodeId: string): Promi
     { sql: `DELETE FROM metrics_raw WHERE node_id = ?`, params: [nodeId] },
     { sql: `DELETE FROM metrics_hourly WHERE node_id = ?`, params: [nodeId] },
     { sql: `DELETE FROM node_alert_states WHERE node_id = ?`, params: [nodeId] },
+    { sql: `DELETE FROM alert_events WHERE target_kind = 'node' AND target_id = ?`, params: [nodeId] },
     { sql: `DELETE FROM nodes WHERE id = ?`, params: [nodeId] },
   ]);
   return true;
@@ -372,6 +384,7 @@ export interface SnapshotResponse {
       pending: number;
     };
     monitors: PublicMonitorView[];
+    incidents: PublicAlertEventView[];
   };
 }
 
@@ -404,16 +417,18 @@ export async function getDashboardSnapshot(
         nodes: [],
         monitor_summary: { total: 0, up: 0, down: 0, pending: 0 },
         monitors: [],
+        incidents: [],
       },
     };
   }
 
-  const [rows, alertRows, monitorData] = await Promise.all([
+  const [rows, alertRows, monitorData, incidents] = await Promise.all([
     storage.query<NodeRecord>(`SELECT * FROM nodes ORDER BY sort_order ASC, created_at ASC`),
     storage.query<{ node_id: string; metric: ResourceAlertMetric }>(
       `SELECT node_id, metric FROM node_alert_states WHERE state = 'firing'`
     ),
     listMonitorsForSnapshot(storage, isAdmin),
+    queryAlertEvents(storage, { isAdmin, limit: 15 }),
   ]);
 
   const alertMap = new Map<string, ResourceAlertMetric[]>();
@@ -472,6 +487,7 @@ export async function getDashboardSnapshot(
         m.last_latency_ms,
         m.sort_order,
       ]),
+      incidents: incidents.map((e) => [e.id, e.ts, e.is_public]),
     })
   );
 
@@ -496,6 +512,7 @@ export async function getDashboardSnapshot(
       nodes,
       monitor_summary: monitorData.summary,
       monitors: monitorData.monitors,
+      incidents,
     },
   };
 }

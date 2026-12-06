@@ -1,14 +1,21 @@
+import { randomHex } from '../security/crypto.ts';
 import { validateMonitorUrl } from '../security/ssrf.ts';
 import type { SqlStatement, StorageAdapter } from '../storage/types.ts';
 import type {
+  AlertEventRecord,
+  AlertSeverity,
+  AlertTargetKind,
   EdgePulseEnv,
   LatestMetricsSnapshot,
   NodeAlertStateRecord,
   NodeRecord,
+  PublicAlertEventView,
   ResourceAlertMetric,
   SiteSettingsMap,
 } from '../types.ts';
 import { getSiteSettings } from './nodes.ts';
+
+export const ALERT_EVENTS_RETENTION_MS = 90 * 86_400_000;
 
 export interface AlertDispatchEvent {
   type:
@@ -34,8 +41,68 @@ export interface AlertDispatchEvent {
     value: number;
     threshold: number;
   };
+  is_public?: boolean;
   ts: number;
   text: string;
+}
+
+function resolveSeverity(type: AlertDispatchEvent['type']): AlertSeverity {
+  if (type === 'offline' || type === 'monitor_down') return 'critical';
+  if (type === 'resource_high') return 'warning';
+  if (type === 'recovery' || type === 'resource_recovery' || type === 'monitor_recovery') {
+    return 'ok';
+  }
+  return 'info';
+}
+
+export function eventToAlertInsertStatement(event: AlertDispatchEvent): SqlStatement | null {
+  if (event.type === 'test') return null;
+  let targetKind: AlertTargetKind = 'system';
+  let targetId = 'system';
+  let targetName = 'System';
+  if (event.node) {
+    targetKind = 'node';
+    targetId = event.node.id;
+    targetName = event.node.name;
+  } else if (event.monitor) {
+    targetKind = 'monitor';
+    targetId = event.monitor.id;
+    targetName = event.monitor.name;
+  }
+  const id = `evt_${event.ts}_${randomHex(4)}`;
+  const isPublic = event.is_public === false ? 0 : 1;
+  return {
+    sql: `INSERT INTO alert_events (
+      id, ts, event_type, target_kind, target_id, target_name, severity, message, is_public
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    params: [
+      id,
+      event.ts,
+      event.type,
+      targetKind,
+      targetId,
+      targetName,
+      resolveSeverity(event.type),
+      event.text.slice(0, 500),
+      isPublic,
+    ],
+  };
+}
+
+export async function recordAlertEvents(
+  storage: StorageAdapter,
+  events: readonly AlertDispatchEvent[],
+  nowMs = Date.now()
+): Promise<void> {
+  const statements = events
+    .map(eventToAlertInsertStatement)
+    .filter((stmt): stmt is SqlStatement => stmt !== null);
+  if (statements.length === 0) return;
+  statements.push({
+    sql: `DELETE FROM alert_events WHERE ts < ?`,
+    params: [nowMs - ALERT_EVENTS_RETENTION_MS],
+  });
+  await storage.batch(statements);
 }
 
 export async function sendAlertNotification(
@@ -151,9 +218,9 @@ export async function evaluateOfflineNodes(
 
   const settings = await getSiteSettings(storage, env);
   const thresholdMs = settings.offline_threshold_s * 1000;
-  const nodes = await storage.query<Pick<NodeRecord, 'id' | 'name' | 'region' | 'last_seen_at' | 'alert_state'>>(
-    `SELECT id, name, region, last_seen_at, alert_state FROM nodes WHERE last_seen_at > 0`
-  );
+  const nodes = await storage.query<
+    Pick<NodeRecord, 'id' | 'name' | 'region' | 'is_public' | 'last_seen_at' | 'alert_state'>
+  >(`SELECT id, name, region, is_public, last_seen_at, alert_state FROM nodes WHERE last_seen_at > 0`);
 
   const newlyOffline = nodes.filter(
     (node) => now - node.last_seen_at > thresholdMs && node.alert_state !== 'offline'
@@ -163,27 +230,35 @@ export async function evaluateOfflineNodes(
     return { checked: true, offlineCount: 0, notified: 0 };
   }
 
-  await storage.batch(
-    newlyOffline.map((node) => ({
-      sql: `UPDATE nodes SET alert_state = 'offline' WHERE id = ?`,
-      params: [node.id],
-    }))
-  );
-
-  let notified = 0;
-  for (const node of newlyOffline) {
+  const offlineEvents: AlertDispatchEvent[] = newlyOffline.map((node) => {
     const downForSec = Math.round((now - node.last_seen_at) / 1000);
     const regionTag = node.region ? ` [${node.region}]` : '';
-    const res = await sendAlertNotification(
-      settings,
-      {
-        type: 'offline',
-        node: { id: node.id, name: node.name, region: node.region },
-        ts: now,
-        text: `[${settings.site_title}] OFFLINE: ${node.name}${regionTag} (${node.id}) silent for ${downForSec}s`,
-      },
-      fetchFn
-    );
+    return {
+      type: 'offline',
+      node: { id: node.id, name: node.name, region: node.region },
+      is_public: node.is_public === 1,
+      ts: now,
+      text: `[${settings.site_title}] OFFLINE: ${node.name}${regionTag} (${node.id}) silent for ${downForSec}s`,
+    };
+  });
+
+  const statements: SqlStatement[] = newlyOffline.map((node) => ({
+    sql: `UPDATE nodes SET alert_state = 'offline' WHERE id = ?`,
+    params: [node.id],
+  }));
+  for (const ev of offlineEvents) {
+    const stmt = eventToAlertInsertStatement(ev);
+    if (stmt) statements.push(stmt);
+  }
+  statements.push({
+    sql: `DELETE FROM alert_events WHERE ts < ?`,
+    params: [now - ALERT_EVENTS_RETENTION_MS],
+  });
+  await storage.batch(statements);
+
+  let notified = 0;
+  for (const ev of offlineEvents) {
+    const res = await sendAlertNotification(settings, ev, fetchFn);
     if (res.sent.length > 0) notified += 1;
   }
 
@@ -193,22 +268,21 @@ export async function evaluateOfflineNodes(
 export async function notifyNodeRecovered(
   storage: StorageAdapter,
   env: EdgePulseEnv,
-  node: Pick<NodeRecord, 'id' | 'name' | 'region'>,
+  node: Pick<NodeRecord, 'id' | 'name' | 'region'> & { is_public?: number },
   now = Date.now(),
   fetchFn: typeof fetch = fetch
 ): Promise<{ sent: string[]; errors: string[] }> {
   const settings = await getSiteSettings(storage, env);
   const regionTag = node.region ? ` [${node.region}]` : '';
-  return sendAlertNotification(
-    settings,
-    {
-      type: 'recovery',
-      node: { id: node.id, name: node.name, region: node.region },
-      ts: now,
-      text: `[${settings.site_title}] RECOVERED: ${node.name}${regionTag} (${node.id}) is back online`,
-    },
-    fetchFn
-  );
+  const event: AlertDispatchEvent = {
+    type: 'recovery',
+    node: { id: node.id, name: node.name, region: node.region },
+    is_public: node.is_public !== 0,
+    ts: now,
+    text: `[${settings.site_title}] RECOVERED: ${node.name}${regionTag} (${node.id}) is back online`,
+  };
+  await recordAlertEvents(storage, [event], now);
+  return sendAlertNotification(settings, event, fetchFn);
 }
 
 export async function sendTestAlert(
@@ -253,6 +327,7 @@ export async function evaluateResourceThresholds(
     id: string;
     name: string;
     region: string;
+    is_public?: number;
     ram_total_mb: number;
     disk_total_gb: number;
   },
@@ -320,6 +395,7 @@ export async function evaluateResourceThresholds(
           type: 'resource_high',
           node: { id: nodeInfo.id, name: nodeInfo.name, region: nodeInfo.region },
           metric: { name: metric, value, threshold },
+          is_public: nodeInfo.is_public !== 0,
           ts: nowMs,
           text: `[${settings.site_title}] HIGH ${metric.toUpperCase()}: ${nodeInfo.name}${regionTag} (${nodeInfo.id}) at ${value}% (threshold ${threshold}%)`,
         });
@@ -333,6 +409,7 @@ export async function evaluateResourceThresholds(
           type: 'resource_recovery',
           node: { id: nodeInfo.id, name: nodeInfo.name, region: nodeInfo.region },
           metric: { name: metric, value, threshold },
+          is_public: nodeInfo.is_public !== 0,
           ts: nowMs,
           text: `[${settings.site_title}] NORMAL ${metric.toUpperCase()}: ${nodeInfo.name}${regionTag} (${nodeInfo.id}) back to ${value}% (threshold ${threshold}%)`,
         });
@@ -366,9 +443,83 @@ export async function evaluateResourceThresholds(
     }
   }
 
+  if (events.length > 0) {
+    for (const ev of events) {
+      const stmt = eventToAlertInsertStatement(ev);
+      if (stmt) statements.push(stmt);
+    }
+    statements.push({
+      sql: `DELETE FROM alert_events WHERE ts < ?`,
+      params: [nowMs - ALERT_EVENTS_RETENTION_MS],
+    });
+  }
+
   if (statements.length > 0) {
     await storage.batch(statements);
   }
 
   return events;
+}
+
+export function toAlertEventView(row: AlertEventRecord): PublicAlertEventView {
+  return {
+    id: row.id,
+    ts: Number(row.ts),
+    event_type: row.event_type,
+    target_kind: row.target_kind,
+    target_id: row.target_id,
+    target_name: row.target_name,
+    severity: row.severity,
+    message: row.message,
+    is_public: Number(row.is_public) === 1,
+  };
+}
+
+export async function queryAlertEvents(
+  storage: StorageAdapter,
+  options: {
+    isAdmin: boolean;
+    limit?: number;
+    targetKind?: AlertTargetKind;
+    targetId?: string;
+  }
+): Promise<PublicAlertEventView[]> {
+  const limit = Math.max(1, Math.min(100, Math.round(Number(options.limit ?? 25) || 25)));
+  const where: string[] = [];
+  const params: Array<string | number> = [];
+  if (!options.isAdmin) {
+    where.push('is_public = 1');
+  }
+  if (options.targetKind) {
+    where.push('target_kind = ?');
+    params.push(options.targetKind);
+  }
+  if (options.targetId) {
+    where.push('target_id = ?');
+    params.push(options.targetId);
+  }
+  const whereSql = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
+  const rows = await storage.query<AlertEventRecord & Record<string, unknown>>(
+    `SELECT * FROM alert_events ${whereSql} ORDER BY ts DESC LIMIT ?`,
+    [...params, limit]
+  );
+  return rows.map(toAlertEventView);
+}
+
+export async function listAlertEvents(
+  storage: StorageAdapter,
+  env: EdgePulseEnv,
+  options: {
+    isAdmin: boolean;
+    limit?: number;
+    targetKind?: AlertTargetKind;
+    targetId?: string;
+  }
+): Promise<{ unauthorized?: boolean; incidents: PublicAlertEventView[] }> {
+  const settings = await getSiteSettings(storage, env);
+  if (!options.isAdmin && !settings.public_dashboard) {
+    return { unauthorized: true, incidents: [] };
+  }
+  const incidents = await queryAlertEvents(storage, options);
+  return { incidents };
 }
