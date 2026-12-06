@@ -2,8 +2,9 @@ import { createServer } from 'node:http';
 import { mkdirSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { createApp } from '../src/app.ts';
+import { evaluateOfflineNodes } from '../src/services/alerts.ts';
 import { processIngest } from '../src/services/ingest.ts';
-import { createMonitor, recordMonitorCheck } from '../src/services/monitors.ts';
+import { createMonitor, recordMonitorCheck, runDueMonitors } from '../src/services/monitors.ts';
 import { createNode } from '../src/services/nodes.ts';
 import { NodeSqliteStorageAdapter } from '../src/storage/node-sqlite.ts';
 import type { EdgePulseEnv, MonitorRecord } from '../src/types.ts';
@@ -220,6 +221,7 @@ const env: EdgePulseEnv = rawEnv;
 const app = createApp({ storage, env, runtime: 'node' });
 const port = Number(rawEnv.PORT || '8787');
 const host = rawEnv.HOST || '127.0.0.1';
+const MAX_HTTP_BODY_BYTES = 256 * 1024;
 
 const server = createServer(async (req, res) => {
   try {
@@ -236,11 +238,31 @@ const server = createServer(async (req, res) => {
     const method = (req.method || 'GET').toUpperCase();
     let bodyBytes: Uint8Array | undefined;
     if (method !== 'GET' && method !== 'HEAD') {
+      const declaredRaw = Array.isArray(req.headers['content-length'])
+        ? req.headers['content-length'][0]
+        : req.headers['content-length'];
+      const declaredLen = declaredRaw !== undefined ? Number(declaredRaw) : Number.NaN;
+      if (Number.isFinite(declaredLen) && declaredLen > MAX_HTTP_BODY_BYTES) {
+        res.statusCode = 413;
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.end(JSON.stringify({ error: 'Payload too large' }));
+        req.destroy?.();
+        return;
+      }
+
       const chunks: Uint8Array[] = [];
+      let total = 0;
       for await (const chunk of req) {
+        total += chunk.byteLength;
+        if (total > MAX_HTTP_BODY_BYTES) {
+          res.statusCode = 413;
+          res.setHeader('Content-Type', 'application/json; charset=utf-8');
+          res.end(JSON.stringify({ error: 'Payload too large' }));
+          req.destroy?.();
+          return;
+        }
         chunks.push(chunk);
       }
-      const total = chunks.reduce((acc, c) => acc + c.byteLength, 0);
       bodyBytes = new Uint8Array(total);
       let offset = 0;
       for (const c of chunks) {
@@ -285,3 +307,38 @@ const server = createServer(async (req, res) => {
 server.listen(port, host, () => {
   console.log(`[edge-pulse] Listening on http://${host}:${port} (db: ${dbPath})`);
 });
+
+const rawCronS = Number(rawEnv.LOCAL_CRON_INTERVAL_S ?? '60');
+const cronIntervalS =
+  Number.isFinite(rawCronS) && rawCronS > 0 ? Math.max(15, Math.round(rawCronS)) : 0;
+let cronInFlight = false;
+let cronTimer: ReturnType<typeof setInterval> | undefined;
+if (!isDemo && cronIntervalS > 0) {
+  cronTimer = setInterval(() => {
+    if (cronInFlight) return;
+    cronInFlight = true;
+    void Promise.all([
+      evaluateOfflineNodes(storage, env, { force: true }),
+      runDueMonitors(storage, env, { force: false }),
+    ])
+      .catch((err) => {
+        console.error('[edge-pulse] cron tick error:', err instanceof Error ? err.message : err);
+      })
+      .finally(() => {
+        cronInFlight = false;
+      });
+  }, cronIntervalS * 1000);
+}
+
+let shuttingDown = false;
+const shutdown = () => {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  if (cronTimer) clearInterval(cronTimer);
+  server.close(() => {
+    storage.close();
+    process.exit(0);
+  });
+};
+process.on('SIGINT', shutdown);
+process.on('SIGTERM', shutdown);

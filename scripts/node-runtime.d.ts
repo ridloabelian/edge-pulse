@@ -21,6 +21,7 @@ declare module 'node:http' {
     method?: string;
     url?: string;
     headers: Record<string, string | string[] | undefined>;
+    destroy?(error?: Error): void;
     [Symbol.asyncIterator](): AsyncIterableIterator<Uint8Array>;
   }
   export interface ServerResponse {
