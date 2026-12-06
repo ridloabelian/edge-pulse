@@ -26,6 +26,13 @@ test('embedded dashboard HTML stays strictly under 35 KB', () => {
   const html = renderDashboardHtml('Edge Pulse');
   const bytes = new TextEncoder().encode(html).byteLength;
   assert.ok(bytes < 35 * 1024, `Expected HTML < 35840 bytes, got ${bytes}`);
+  const match = /<script>([\s\S]+)<\/script>/.exec(html);
+  assert.ok(match && match[1], 'Expected inline script block');
+  // Verify embedded dashboard script parses with zero syntax errors
+  new Function(match[1]);
+  for (const token of ['Net TX', 'incSec', 'copyBadgeBtn', 'data-edit', 'data-medit', 'data-mtog']) {
+    assert.ok(html.includes(token), `Expected dashboard HTML to include ${token}`);
+  }
 });
 
 test('POSIX agent/installer pass sh -n and real agents (--once) report live Linux metrics E2E', async () => {
