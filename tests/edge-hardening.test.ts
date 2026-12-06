@@ -156,6 +156,49 @@ test('Native rate limit bindings enforce 429 + Retry-After on auth, ingest, and 
   assert.ok(keys.includes('ingest:198.51.100.4'));
   assert.ok(keys.includes('ingest-node:vps-sg-1'));
 
+  // History endpoints enforce READ_LIMIT under history:<ip>
+  allowRead = true;
+  const okNodeHist = await app(
+    new Request('https://edge.example.com/api/v1/nodes/vps-sg-1/history?range=24h', {
+      headers: { 'CF-Connecting-IP': '198.51.100.5' },
+    })
+  );
+  assert.equal(okNodeHist.status, 200);
+
+  const createMonRes = await app(
+    new Request('https://edge.example.com/api/v1/admin/monitors', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({ id: 'mon-rate-1', name: 'Mon Rate', url: 'https://example.com' }),
+    })
+  );
+  assert.equal(createMonRes.status, 201);
+
+  const okMonHist = await app(
+    new Request('https://edge.example.com/api/v1/monitors/mon-rate-1/history?range=24h', {
+      headers: { 'CF-Connecting-IP': '198.51.100.5' },
+    })
+  );
+  assert.equal(okMonHist.status, 200);
+
+  allowRead = false;
+  const limitedNodeHist = await app(
+    new Request('https://edge.example.com/api/v1/nodes/vps-sg-1/history?range=24h', {
+      headers: { 'CF-Connecting-IP': '198.51.100.5' },
+    })
+  );
+  assert.equal(limitedNodeHist.status, 429);
+  assert.equal(limitedNodeHist.headers.get('Retry-After'), '60');
+
+  const limitedMonHist = await app(
+    new Request('https://edge.example.com/api/v1/monitors/mon-rate-1/history?range=24h', {
+      headers: { 'CF-Connecting-IP': '198.51.100.5' },
+    })
+  );
+  assert.equal(limitedMonHist.status, 429);
+  assert.equal(limitedMonHist.headers.get('Retry-After'), '60');
+  assert.ok(keys.includes('history:198.51.100.5'));
+
   // Unbound limiters pass through cleanly
   const unboundApp = createApp({
     storage,

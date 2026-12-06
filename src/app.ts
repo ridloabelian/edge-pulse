@@ -283,6 +283,8 @@ export function createApp(options: CreateAppOptions) {
       if (!isValidHistoryRange(rangeParam)) {
         return json({ error: 'Invalid range' }, 400);
       }
+      const limited = await checkRateLimit(env.READ_LIMIT, getClientIpKey(request, 'history'));
+      if (limited) return limited;
       const isAdmin = await verifyAdminRequest(request, storage, env);
       const result = await getNodeHistory(storage, env, nodeId, rangeParam, { isAdmin });
       if (result.status === 401) {
@@ -311,6 +313,8 @@ export function createApp(options: CreateAppOptions) {
       if (!isValidHistoryRange(rangeParam)) {
         return json({ error: 'Invalid range' }, 400);
       }
+      const limited = await checkRateLimit(env.READ_LIMIT, getClientIpKey(request, 'history'));
+      if (limited) return limited;
       const isAdmin = await verifyAdminRequest(request, storage, env);
       const result = await getMonitorHistory(storage, env, monitorId, rangeParam, { isAdmin });
       if (result.status === 401) {
